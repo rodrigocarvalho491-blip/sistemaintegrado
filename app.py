@@ -30,7 +30,7 @@ with open(".streamlit/config.toml", "w", encoding="utf-8") as f:
 
 # --- CONFIGURAÇÃO GLOBAL DA PÁGINA ---
 st.set_page_config(
-    page_title="Sistema Integrado Consigaz", 
+    page_title="Agenda do Consultor Consigaz", 
     page_icon="⚙️", 
     layout="wide",
     initial_sidebar_state="expanded"
@@ -141,7 +141,7 @@ def apagar_nota(nota_id):
         st.error(f"Erro ao apagar nota: {e}")
         return False
 
-# --- FUNÇÕES DE PERSISTÊNCIA: CONTRATOS & VENDAS ---
+# --- FUNÇÕES DE PERSISTÊNCIA: CONTRATOS, VENDAS & PROSPECTS ---
 def parse_valor_moeda(val_raw):
     txt = " ".join(str(val_raw or "").split()).strip()
     if not txt:
@@ -184,6 +184,7 @@ def _extrair_metadados_obs(obs_raw):
     txt = str(obs_raw or "")
     comissao_extraida = ""
     val_prop_extraido = ""
+    cidade_extraida = ""
 
     m_com = re.search(r'\[\[COMISSAO:(20%|10%)\]\]', txt)
     if m_com:
@@ -195,9 +196,14 @@ def _extrair_metadados_obs(obs_raw):
         val_prop_extraido = m_val.group(1).strip()
         txt = re.sub(r'\s*\[\[VAL_PROP:.*?\]\]', '', txt)
 
-    return txt.strip(), comissao_extraida, val_prop_extraido
+    m_cid = re.search(r'\[\[CIDADE:(.*?)\]\]', txt)
+    if m_cid:
+        cidade_extraida = m_cid.group(1).strip()
+        txt = re.sub(r'\s*\[\[CIDADE:.*?\]\]', '', txt)
 
-def _anexar_metadados_obs(obs_limpa, comissao="", valor_proposta=""):
+    return txt.strip(), comissao_extraida, val_prop_extraido, cidade_extraida
+
+def _anexar_metadados_obs(obs_limpa, comissao="", valor_proposta="", cidade=""):
     partes = []
     base = str(obs_limpa or "").strip()
     if base:
@@ -208,6 +214,9 @@ def _anexar_metadados_obs(obs_limpa, comissao="", valor_proposta=""):
     val_clean = str(valor_proposta or "").strip()
     if val_clean:
         partes.append(f"[[VAL_PROP:{val_clean}]]")
+    cid_clean = str(cidade or "").strip()
+    if cid_clean:
+        partes.append(f"[[CIDADE:{cid_clean}]]")
     return "\n".join(partes).strip()
 
 def carregar_acompanhamento(usuario, tipo):
@@ -217,8 +226,9 @@ def carregar_acompanhamento(usuario, tipo):
         cache_vig = st.session_state.get("vigencia_local_cache", {})
         cache_val = st.session_state.get("valor_proposta_local_cache", {})
         cache_com = st.session_state.get("comissao_local_cache", {})
+        cache_cid = st.session_state.get("cidade_local_cache", {})
         for row in res.data:
-            obs_limpa, com_obs, val_obs = _extrair_metadados_obs(row.get("observacoes", ""))
+            obs_limpa, com_obs, val_obs, cid_obs = _extrair_metadados_obs(row.get("observacoes", ""))
             row["observacoes"] = obs_limpa
 
             if row.get("vigencia") is None:
@@ -234,16 +244,22 @@ def carregar_acompanhamento(usuario, tipo):
                 com_db = com_obs or cache_com.get(row["id"], "")
             row["comissao"] = com_db
 
+            cid_db = str(row.get("cidade") or "").strip()
+            if not cid_db:
+                cid_db = cid_obs or cache_cid.get(row["id"], "")
+            row["cidade"] = cid_db
+
             dados[row["id"]] = row
         return dados
     except Exception:
         return {}
 
-def salvar_acompanhamento(id_reg, usuario, tipo, codigo_cliente, nome_cliente, status, ano, mes, observacoes="", vigencia="", valor_proposta="", comissao=""):
+def salvar_acompanhamento(id_reg, usuario, tipo, codigo_cliente, nome_cliente, status, ano, mes, observacoes="", vigencia="", valor_proposta="", comissao="", cidade=""):
     data_mod = datetime.now().strftime("%d/%m/%Y %H:%M")
-    obs_limpa, _, _ = _extrair_metadados_obs(observacoes)
+    obs_limpa, _, _, _ = _extrair_metadados_obs(observacoes)
     com_clean = str(comissao or "").strip()
     val_clean = str(valor_proposta or "").strip()
+    cid_clean = str(cidade or "").strip()
 
     payload = {
         "id": id_reg,
@@ -258,6 +274,7 @@ def salvar_acompanhamento(id_reg, usuario, tipo, codigo_cliente, nome_cliente, s
         "vigencia": vigencia,
         "valor_proposta": val_clean,
         "comissao": com_clean,
+        "cidade": cid_clean,
         "data_modificacao": data_mod
     }
     try:
@@ -268,56 +285,77 @@ def salvar_acompanhamento(id_reg, usuario, tipo, codigo_cliente, nome_cliente, s
             st.session_state["valor_proposta_local_cache"].pop(id_reg, None)
         if "comissao_local_cache" in st.session_state:
             st.session_state["comissao_local_cache"].pop(id_reg, None)
+        if "cidade_local_cache" in st.session_state:
+            st.session_state["cidade_local_cache"].pop(id_reg, None)
         return True
     except Exception as e:
         err_str = str(e)
         if "42501" in err_str or "row-level security" in err_str.lower():
             st.error("❌ Permissão bloqueada no Supabase (RLS ativo). Execute no SQL Editor do Supabase: `ALTER TABLE acompanhamento DISABLE ROW LEVEL SECURITY;`")
             return False
-        # Tenta salvar sem 'comissao' caso a coluna ainda não exista, persistindo comissão nas observações do Supabase
+        # Tenta salvar sem 'cidade' caso a coluna ainda não exista, persistindo cidade nas observações do Supabase
         try:
-            payload_sem_com = {k: v for k, v in payload.items() if k != "comissao"}
-            payload_sem_com["observacoes"] = _anexar_metadados_obs(obs_limpa, comissao=com_clean)
+            payload_sem_cid = {k: v for k, v in payload.items() if k != "cidade"}
+            payload_sem_cid["observacoes"] = _anexar_metadados_obs(obs_limpa, cidade=cid_clean)
+            supabase.table("acompanhamento").upsert(payload_sem_cid).execute()
+            if "vigencia_local_cache" in st.session_state:
+                st.session_state["vigencia_local_cache"].pop(id_reg, None)
+            if "valor_proposta_local_cache" in st.session_state:
+                st.session_state["valor_proposta_local_cache"].pop(id_reg, None)
+            if "comissao_local_cache" in st.session_state:
+                st.session_state["comissao_local_cache"].pop(id_reg, None)
+            st.session_state.setdefault("cidade_local_cache", {})[id_reg] = cid_clean
+            return True
+        except Exception:
+            pass
+        # Tenta salvar sem 'comissao' e 'cidade'
+        try:
+            payload_sem_com = {k: v for k, v in payload.items() if k not in ["comissao", "cidade"]}
+            payload_sem_com["observacoes"] = _anexar_metadados_obs(obs_limpa, comissao=com_clean, cidade=cid_clean)
             supabase.table("acompanhamento").upsert(payload_sem_com).execute()
             if "vigencia_local_cache" in st.session_state:
                 st.session_state["vigencia_local_cache"].pop(id_reg, None)
             if "valor_proposta_local_cache" in st.session_state:
                 st.session_state["valor_proposta_local_cache"].pop(id_reg, None)
             st.session_state.setdefault("comissao_local_cache", {})[id_reg] = com_clean
+            st.session_state.setdefault("cidade_local_cache", {})[id_reg] = cid_clean
             return True
         except Exception:
             pass
-        # Tenta salvar sem 'valor_proposta' e 'comissao' caso ainda não existam, persistindo ambos nas observações do Supabase
+        # Tenta salvar sem 'valor_proposta', 'comissao' e 'cidade'
         try:
-            payload_sem_val = {k: v for k, v in payload.items() if k not in ["valor_proposta", "comissao"]}
-            payload_sem_val["observacoes"] = _anexar_metadados_obs(obs_limpa, comissao=com_clean, valor_proposta=val_clean)
+            payload_sem_val = {k: v for k, v in payload.items() if k not in ["valor_proposta", "comissao", "cidade"]}
+            payload_sem_val["observacoes"] = _anexar_metadados_obs(obs_limpa, comissao=com_clean, valor_proposta=val_clean, cidade=cid_clean)
             supabase.table("acompanhamento").upsert(payload_sem_val).execute()
             if "vigencia_local_cache" in st.session_state:
                 st.session_state["vigencia_local_cache"].pop(id_reg, None)
             st.session_state.setdefault("valor_proposta_local_cache", {})[id_reg] = val_clean
             st.session_state.setdefault("comissao_local_cache", {})[id_reg] = com_clean
+            st.session_state.setdefault("cidade_local_cache", {})[id_reg] = cid_clean
             return True
         except Exception:
             pass
-        # Tenta salvar sem 'vigencia', 'valor_proposta' e 'comissao'
+        # Tenta salvar sem 'vigencia', 'valor_proposta', 'comissao' e 'cidade'
         try:
-            payload_sem_extras = {k: v for k, v in payload.items() if k not in ["vigencia", "valor_proposta", "comissao"]}
-            payload_sem_extras["observacoes"] = _anexar_metadados_obs(obs_limpa, comissao=com_clean, valor_proposta=val_clean)
+            payload_sem_extras = {k: v for k, v in payload.items() if k not in ["vigencia", "valor_proposta", "comissao", "cidade"]}
+            payload_sem_extras["observacoes"] = _anexar_metadados_obs(obs_limpa, comissao=com_clean, valor_proposta=val_clean, cidade=cid_clean)
             supabase.table("acompanhamento").upsert(payload_sem_extras).execute()
             st.session_state.setdefault("vigencia_local_cache", {})[id_reg] = vigencia
             st.session_state.setdefault("valor_proposta_local_cache", {})[id_reg] = val_clean
             st.session_state.setdefault("comissao_local_cache", {})[id_reg] = com_clean
+            st.session_state.setdefault("cidade_local_cache", {})[id_reg] = cid_clean
             if str(vigencia).strip():
-                st.warning("⚠️ Cliente salvo, mas falta a coluna 'vigencia' no Supabase. Execute no SQL Editor: `ALTER TABLE acompanhamento ADD COLUMN IF NOT EXISTS vigencia TEXT;`")
+                st.warning("⚠️ Registro salvo, mas falta a coluna 'vigencia' no Supabase. Execute no SQL Editor: `ALTER TABLE acompanhamento ADD COLUMN IF NOT EXISTS vigencia TEXT;`")
             return True
         except Exception:
             try:
-                payload_fallback = {k: v for k, v in payload.items() if k not in ["observacoes", "nome_cliente", "vigencia", "valor_proposta", "comissao"]}
+                payload_fallback = {k: v for k, v in payload.items() if k not in ["observacoes", "nome_cliente", "vigencia", "valor_proposta", "comissao", "cidade"]}
                 supabase.table("acompanhamento").upsert(payload_fallback).execute()
                 st.session_state.setdefault("vigencia_local_cache", {})[id_reg] = vigencia
                 st.session_state.setdefault("valor_proposta_local_cache", {})[id_reg] = val_clean
                 st.session_state.setdefault("comissao_local_cache", {})[id_reg] = com_clean
-                st.warning("⚠️ Cliente salvo parcialmente. Adicione as colunas 'observacoes', 'nome_cliente', 'vigencia', 'valor_proposta' e 'comissao' no Supabase executando um ALTER TABLE.")
+                st.session_state.setdefault("cidade_local_cache", {})[id_reg] = cid_clean
+                st.warning("⚠️ Registro salvo parcialmente. Adicione as colunas 'observacoes', 'nome_cliente', 'vigencia', 'valor_proposta', 'comissao' e 'cidade' no Supabase executando um ALTER TABLE.")
                 return True
             except Exception as e2:
                 st.error(f"Erro ao salvar acompanhamento: {e2}")
@@ -940,6 +978,7 @@ def cabecalho_pagina(titulo, subtitulo):
 # --- COMPONENTE INTERATIVO DE QUADRO KANBAN COM DRAG & DROP, MENU DE CONTEXTO E ALTURA DINÂMICA ---
 def renderizar_kanban_interativo_html(tipo_acompanhamento, cards_por_mes, meses_nomes, id_editando, pending_target_id, lista_status=None, dict_cores=None):
     is_contrato = (tipo_acompanhamento == "contrato")
+    is_prospect = (tipo_acompanhamento == "prospect")
     lista_status = lista_status or []
     dict_cores = dict_cores or {}
     status_options_json = json.dumps(
@@ -960,6 +999,7 @@ def renderizar_kanban_interativo_html(tipo_acompanhamento, cards_por_mes, meses_
             cod = html_lib.escape(str(item["codigo"]))
             nome = html_lib.escape(str(item["nome"]))
             vig = html_lib.escape(str(item.get("vigencia", "") or "").strip())
+            cid_prospect = html_lib.escape(str(item.get("cidade", "") or "").strip())
             val_prop_raw = str(item.get("valor_proposta", "") or "").strip()
             val_prop = html_lib.escape(val_prop_raw)
             comissao = str(item.get("comissao", "") or "").strip()
@@ -969,7 +1009,9 @@ def renderizar_kanban_interativo_html(tipo_acompanhamento, cards_por_mes, meses_
             meta_div = ""
             if is_contrato and vig:
                 meta_div = f'<div class="kb-card-meta-group"><div class="kb-card-meta kb-card-vig">📅 {vig}</div></div>'
-            elif not is_contrato:
+            elif is_prospect and cid_prospect:
+                meta_div = f'<div class="kb-card-meta-group"><div class="kb-card-meta kb-card-vig">📍 {cid_prospect}</div></div>'
+            elif not is_contrato and not is_prospect:
                 partes_meta = []
                 if val_prop:
                     partes_meta.append(f'<div class="kb-card-meta kb-card-val-neutro">💰 {val_prop}</div>')
@@ -1021,13 +1063,14 @@ def renderizar_kanban_interativo_html(tipo_acompanhamento, cards_por_mes, meses_
         val_txt = str(item.get("valor_proposta", "") or "").strip()
         com_txt = str(item.get("comissao", "") or "").strip()
         tem_vig = is_contrato and bool(str(item.get("vigencia", "") or "").strip())
-        tem_val = (not is_contrato) and bool(val_txt)
-        tem_com = (not is_contrato) and (com_txt in ("20%", "10%"))
+        tem_cid = is_prospect and bool(str(item.get("cidade", "") or "").strip())
+        tem_val = (not is_contrato and not is_prospect) and bool(val_txt)
+        tem_com = (not is_contrato and not is_prospect) and (com_txt in ("20%", "10%"))
         alt = 42
         if nome_txt:
             linhas_nome = max(1, (len(nome_txt) + 15) // 16)
             alt += 3 + (linhas_nome * 16)
-        if tem_vig:
+        if tem_vig or tem_cid:
             alt += 5 + 23
         if tem_val:
             alt += 5 + 23
@@ -1763,13 +1806,98 @@ def renderizar_consolidado_vendas_comissao(dados, ano_selecionado):
     df_comissoes = pd.DataFrame([linha_20, linha_10, linha_total])
     st.dataframe(df_comissoes, hide_index=True, use_container_width=True)
 
-# --- GERENCIADOR DO PAINEL KANBAN (CONTRATOS E VENDAS) COM ESTILO VISUAL ---
+# --- CONSOLIDAÇÃO MENSAL DE INDICAÇÃO DE PROSPECTS ---
+def renderizar_consolidado_prospects(dados, ano_selecionado, lista_status, dict_cores):
+    meses_cols = ["Jan", "Fev", "Mar", "Abr", "Mai", "Jun", "Jul", "Ago", "Set", "Out", "Nov", "Dez"]
+    contagem_por_status = {st_name: {m: 0 for m in range(1, 13)} for st_name in lista_status}
+    totais_por_mes = {m: 0 for m in range(1, 13)}
+    total_ano = 0
+
+    for d in dados.values():
+        if not isinstance(d, dict):
+            continue
+        if int(d.get("ano", 0)) != ano_selecionado:
+            continue
+        st_atual = str(d.get("status", "")).strip()
+        if st_atual not in contagem_por_status:
+            continue
+        try:
+            mes_num = int(d.get("mes", 0))
+        except (TypeError, ValueError):
+            continue
+        if not (1 <= mes_num <= 12):
+            continue
+
+        contagem_por_status[st_atual][mes_num] += 1
+        totais_por_mes[mes_num] += 1
+        total_ano += 1
+
+    st.divider()
+    st.markdown(f"### 🎯 Consolidado — Indicação de Prospects ({ano_selecionado})")
+
+    col_sub_p, col_filtro_mes_p = st.columns([3.3, 1.2])
+    with col_sub_p:
+        st.caption(f"Ano de referência: **{ano_selecionado}** • Filtre por mês para visualizar os indicadores superiores, mantendo a tabela completa abaixo.")
+    with col_filtro_mes_p:
+        mes_filtro_p = st.selectbox(
+            "📅 Filtrar por Mês",
+            ["Todos (Ano)"] + meses_cols,
+            key=f"filtro_mes_consolidado_prospect_{ano_selecionado}"
+        )
+
+    if mes_filtro_p == "Todos (Ano)":
+        periodo_lbl = f"Ano {ano_selecionado}"
+        q_lancado = sum(contagem_por_status["Prospect Lançado"].values())
+        q_abast = sum(contagem_por_status["Abastecimento Realizado"].values())
+        q_nao_fech = sum(contagem_por_status["Cliente Não Fechado"].values())
+        q_tot = total_ano
+    else:
+        m_idx_p = meses_cols.index(mes_filtro_p) + 1
+        periodo_lbl = f"{mes_filtro_p}/{ano_selecionado}"
+        q_lancado = contagem_por_status["Prospect Lançado"][m_idx_p]
+        q_abast = contagem_por_status["Abastecimento Realizado"][m_idx_p]
+        q_nao_fech = contagem_por_status["Cliente Não Fechado"][m_idx_p]
+        q_tot = totais_por_mes[m_idx_p]
+
+    c_k1, c_k2, c_k3, c_k4 = st.columns(4)
+    c_k1.metric(f"🔵 Prospect Lançado ({periodo_lbl})", q_lancado)
+    c_k2.metric(f"🟢 Abastecimento Realizado ({periodo_lbl})", q_abast)
+    c_k3.metric(f"🔴 Cliente Não Fechado ({periodo_lbl})", q_nao_fech)
+    c_k4.metric(f"📊 Total Prospects ({periodo_lbl})", q_tot)
+
+    if total_ano == 0:
+        st.info(f"Nenhuma indicação de prospect cadastrada para o ano de {ano_selecionado}.")
+        return
+
+    linhas_tabela = []
+    for st_name in lista_status:
+        cor = dict_cores.get(st_name, "⚪")
+        linha = {"Status": f"{cor} {st_name}"}
+        soma_st = 0
+        for idx_m, mes_nome in enumerate(meses_cols):
+            qtd_m = contagem_por_status[st_name][idx_m + 1]
+            linha[mes_nome] = qtd_m
+            soma_st += qtd_m
+        linha["Total"] = soma_st
+        linhas_tabela.append(linha)
+
+    linha_total = {"Status": "Total Geral"}
+    for idx_m, mes_nome in enumerate(meses_cols):
+        linha_total[mes_nome] = totais_por_mes[idx_m + 1]
+    linha_total["Total"] = total_ano
+    linhas_tabela.append(linha_total)
+
+    df_prospects = pd.DataFrame(linhas_tabela)
+    st.dataframe(df_prospects, hide_index=True, use_container_width=True)
+
+# --- GERENCIADOR DO PAINEL KANBAN (CONTRATOS, VENDAS E PROSPECTS) COM ESTILO VISUAL ---
 def renderizar_painel_acompanhamento(tipo_acompanhamento, lista_status, dict_cores):
     usuario = st.session_state.usuario_atual
     dados = carregar_acompanhamento(usuario, tipo_acompanhamento)
     meses_nomes = ["Jan", "Fev", "Mar", "Abr", "Mai", "Jun", "Jul", "Ago", "Set", "Out", "Nov", "Dez"]
     anos_lista = [2024, 2025, 2026, 2027, 2028, 2029, 2030]
     is_contrato = (tipo_acompanhamento == "contrato")
+    is_prospect = (tipo_acompanhamento == "prospect")
 
     key_edit_id = f"edit_id_{tipo_acompanhamento}"
     key_pending_id = f"pending_select_id_{tipo_acompanhamento}"
@@ -1833,7 +1961,8 @@ def renderizar_painel_acompanhamento(tipo_acompanhamento, lista_status, dict_cor
                             reg_atual.get("observacoes", ""),
                             reg_atual.get("vigencia", ""),
                             reg_atual.get("valor_proposta", ""),
-                            reg_atual.get("comissao", "")
+                            reg_atual.get("comissao", ""),
+                            reg_atual.get("cidade", "")
                         )
                         if ok_move:
                             if st.session_state[key_edit_id] == target_id:
@@ -1856,7 +1985,8 @@ def renderizar_painel_acompanhamento(tipo_acompanhamento, lista_status, dict_cor
                             reg_atual.get("observacoes", ""),
                             reg_atual.get("vigencia", ""),
                             reg_atual.get("valor_proposta", ""),
-                            reg_atual.get("comissao", "")
+                            reg_atual.get("comissao", ""),
+                            reg_atual.get("cidade", "")
                         )
                         if ok_status:
                             if st.session_state[key_edit_id] == target_id:
@@ -1873,6 +2003,7 @@ def renderizar_painel_acompanhamento(tipo_acompanhamento, lista_status, dict_cor
                         d_curr = dados[curr_edit]
                         val_cod = st.session_state.get(f"ed_cod_{tipo_acompanhamento}_{curr_edit}", d_curr["codigo_cliente"])
                         val_nom = st.session_state.get(f"ed_nom_{tipo_acompanhamento}_{curr_edit}", d_curr.get("nome_cliente", ""))
+                        val_cid = st.session_state.get(f"ed_cid_{tipo_acompanhamento}_{curr_edit}", d_curr.get("cidade", "") or "")
                         val_st = st.session_state.get(f"ed_st_{tipo_acompanhamento}_{curr_edit}", d_curr["status"])
                         val_ano = st.session_state.get(f"ed_ano_{tipo_acompanhamento}_{curr_edit}", int(d_curr["ano"]))
                         idx_ms_orig = int(d_curr["mes"]) - 1 if 1 <= int(d_curr["mes"]) <= 12 else 0
@@ -1883,8 +2014,9 @@ def renderizar_painel_acompanhamento(tipo_acompanhamento, lista_status, dict_cor
                         val_com = st.session_state.get(f"ed_comissao_{tipo_acompanhamento}_{curr_edit}", d_curr.get("comissao", "") or "") or ""
 
                         vig_alterada = is_contrato and (str(val_vig).strip() != str(d_curr.get("vigencia", "") or "").strip())
-                        prop_alterada = (not is_contrato) and (str(val_prop).strip() != str(d_curr.get("valor_proposta", "") or "").strip())
-                        com_alterada = (not is_contrato) and (str(val_com).strip() != str(d_curr.get("comissao", "") or "").strip())
+                        cid_alterada = is_prospect and (str(val_cid).strip() != str(d_curr.get("cidade", "") or "").strip())
+                        prop_alterada = (not is_contrato and not is_prospect) and (str(val_prop).strip() != str(d_curr.get("valor_proposta", "") or "").strip())
+                        com_alterada = (not is_contrato and not is_prospect) and (str(val_com).strip() != str(d_curr.get("comissao", "") or "").strip())
 
                         houve_alteracao = (
                             str(val_cod).strip() != str(d_curr["codigo_cliente"]).strip()
@@ -1894,6 +2026,7 @@ def renderizar_painel_acompanhamento(tipo_acompanhamento, lista_status, dict_cor
                             or (meses_nomes.index(val_ms) + 1) != int(d_curr["mes"])
                             or str(val_obs).strip() != str(d_curr.get("observacoes", "")).strip()
                             or vig_alterada
+                            or cid_alterada
                             or prop_alterada
                             or com_alterada
                         )
@@ -1930,22 +2063,24 @@ def renderizar_painel_acompanhamento(tipo_acompanhamento, lista_status, dict_cor
 
             if pending_id and pending_id in dados and pending_id != id_editando:
                 d_prox = dados[pending_id]
+                entidade_lbl = "prospect" if is_prospect else "cliente"
                 st.warning(
-                    f"⚠️ **Alterações não salvas!** Você modificou os dados do cliente **{d_edit['codigo_cliente']} - {d_edit.get('nome_cliente', '')}**. "
-                    f"Deseja salvar as alterações antes de abrir o cliente **{d_prox['codigo_cliente']} - {d_prox.get('nome_cliente', '')}**?"
+                    f"⚠️ **Alterações não salvas!** Você modificou os dados do {entidade_lbl} **{d_edit['codigo_cliente']} - {d_edit.get('nome_cliente', '')}**. "
+                    f"Deseja salvar as alterações antes de abrir o {entidade_lbl} **{d_prox['codigo_cliente']} - {d_prox.get('nome_cliente', '')}**?"
                 )
                 col_av1, col_av2, col_av3, _ = st.columns([2.3, 2.3, 2.3, 3.1])
                 if col_av1.button("💾 Salvar e Trocar", type="primary", use_container_width=True, key=f"av_salv_{tipo_acompanhamento}"):
                     ed_cod_cur = st.session_state.get(f"ed_cod_{tipo_acompanhamento}_{id_editando}", d_edit["codigo_cliente"])
                     ed_nom_cur = st.session_state.get(f"ed_nom_{tipo_acompanhamento}_{id_editando}", d_edit.get("nome_cliente", ""))
+                    ed_cid_cur = st.session_state.get(f"ed_cid_{tipo_acompanhamento}_{id_editando}", d_edit.get("cidade", "") or "") if is_prospect else ""
                     ed_st_cur = st.session_state.get(f"ed_st_{tipo_acompanhamento}_{id_editando}", d_edit["status"])
                     ed_ano_cur = st.session_state.get(f"ed_ano_{tipo_acompanhamento}_{id_editando}", int(d_edit["ano"]))
                     idx_ms_cur = int(d_edit["mes"]) - 1 if 1 <= int(d_edit["mes"]) <= 12 else 0
                     ed_ms_cur = st.session_state.get(f"ed_ms_{tipo_acompanhamento}_{id_editando}", meses_nomes[idx_ms_cur])
                     ed_obs_cur = st.session_state.get(f"ed_obs_{tipo_acompanhamento}_{id_editando}", d_edit.get("observacoes", ""))
                     ed_vig_cur = st.session_state.get(f"ed_vig_{tipo_acompanhamento}_{id_editando}", d_edit.get("vigencia", "") or "") if is_contrato else ""
-                    ed_val_cur = formatar_valor_proposta(st.session_state.get(f"ed_val_prop_{tipo_acompanhamento}_{id_editando}", d_edit.get("valor_proposta", "") or "")) if not is_contrato else ""
-                    ed_com_cur = (st.session_state.get(f"ed_comissao_{tipo_acompanhamento}_{id_editando}", d_edit.get("comissao", "") or "") or "") if not is_contrato else ""
+                    ed_val_cur = formatar_valor_proposta(st.session_state.get(f"ed_val_prop_{tipo_acompanhamento}_{id_editando}", d_edit.get("valor_proposta", "") or "")) if (not is_contrato and not is_prospect) else ""
+                    ed_com_cur = (st.session_state.get(f"ed_comissao_{tipo_acompanhamento}_{id_editando}", d_edit.get("comissao", "") or "") or "") if (not is_contrato and not is_prospect) else ""
 
                     if salvar_acompanhamento(
                         id_editando,
@@ -1959,14 +2094,15 @@ def renderizar_painel_acompanhamento(tipo_acompanhamento, lista_status, dict_cor
                         str(ed_obs_cur),
                         str(ed_vig_cur).strip(),
                         ed_val_cur,
-                        str(ed_com_cur).strip()
+                        str(ed_com_cur).strip(),
+                        str(ed_cid_cur).strip()
                     ):
                         st.session_state[key_edit_id] = pending_id
                         st.session_state[key_pending_id] = None
                         st.rerun()
 
                 if col_av2.button("🗑️ Descartar e Trocar", use_container_width=True, key=f"av_desc_{tipo_acompanhamento}"):
-                    for k_pfx in ["ed_cod", "ed_nom", "ed_st", "ed_ano", "ed_ms", "ed_vig", "ed_val_prop", "ed_comissao", "ed_obs"]:
+                    for k_pfx in ["ed_cod", "ed_nom", "ed_cid", "ed_st", "ed_ano", "ed_ms", "ed_vig", "ed_val_prop", "ed_comissao", "ed_obs"]:
                         st.session_state.pop(f"{k_pfx}_{tipo_acompanhamento}_{id_editando}", None)
                     st.session_state[key_edit_id] = pending_id
                     st.session_state[key_pending_id] = None
@@ -1976,22 +2112,43 @@ def renderizar_painel_acompanhamento(tipo_acompanhamento, lista_status, dict_cor
                     st.session_state[key_pending_id] = None
                     st.rerun()
 
-            st.markdown("### ✏️ Edição de Cliente")
+            st.markdown("### ✏️ Edição de Prospect" if is_prospect else "### ✏️ Edição de Cliente")
             with st.container(border=True):
-                c1, c2, c3 = st.columns([2, 3, 3])
-                with c1:
-                    ed_cod = st.text_input("Código do Cliente", value=d_edit['codigo_cliente'], key=f"ed_cod_{tipo_acompanhamento}_{id_editando}")
-                with c2:
-                    ed_nome = st.text_input("Nome do Cliente", value=d_edit.get('nome_cliente', ''), key=f"ed_nom_{tipo_acompanhamento}_{id_editando}")
-                with c3: 
-                    idx_st = lista_status.index(d_edit['status']) if d_edit['status'] in lista_status else 0
-                    ed_status = st.selectbox("Status", lista_status, index=idx_st, key=f"ed_st_{tipo_acompanhamento}_{id_editando}")
-                
                 anos_ed_opcoes = sorted(list(set(anos_lista + [int(d_edit['ano'])])))
                 idx_ano_ed = anos_ed_opcoes.index(int(d_edit['ano']))
                 idx_ms = int(d_edit['mes']) - 1 if 1 <= int(d_edit['mes']) <= 12 else 0
+                idx_st = lista_status.index(d_edit['status']) if d_edit['status'] in lista_status else 0
 
-                if is_contrato:
+                if is_prospect:
+                    c1, c2, c3, c4 = st.columns([2, 2.5, 3, 2.5])
+                    with c1:
+                        ed_cod = st.text_input("Nº do Prospect", value=d_edit['codigo_cliente'], key=f"ed_cod_{tipo_acompanhamento}_{id_editando}")
+                    with c2:
+                        ed_cid = st.text_input("Cidade", value=d_edit.get('cidade', '') or '', key=f"ed_cid_{tipo_acompanhamento}_{id_editando}")
+                    with c3:
+                        ed_nome = st.text_input("Nome", value=d_edit.get('nome_cliente', ''), key=f"ed_nom_{tipo_acompanhamento}_{id_editando}")
+                    with c4:
+                        ed_status = st.selectbox("Status", lista_status, index=idx_st, key=f"ed_st_{tipo_acompanhamento}_{id_editando}")
+
+                    c5, c6, c7 = st.columns([1.8, 2.0, 6.2])
+                    with c5:
+                        ed_ano = st.selectbox("Ano", anos_ed_opcoes, index=idx_ano_ed, key=f"ed_ano_{tipo_acompanhamento}_{id_editando}")
+                    with c6:
+                        ed_mes = st.selectbox("Mês", meses_nomes, index=idx_ms, key=f"ed_ms_{tipo_acompanhamento}_{id_editando}")
+                    with c7:
+                        ed_obs = st.text_input("Obs.:", value=d_edit.get('observacoes', ''), key=f"ed_obs_{tipo_acompanhamento}_{id_editando}")
+                    ed_vig = ""
+                    ed_val_prop = ""
+                    ed_comissao = ""
+                elif is_contrato:
+                    c1, c2, c3 = st.columns([2, 3, 3])
+                    with c1:
+                        ed_cod = st.text_input("Código do Cliente", value=d_edit['codigo_cliente'], key=f"ed_cod_{tipo_acompanhamento}_{id_editando}")
+                    with c2:
+                        ed_nome = st.text_input("Nome do Cliente", value=d_edit.get('nome_cliente', ''), key=f"ed_nom_{tipo_acompanhamento}_{id_editando}")
+                    with c3: 
+                        ed_status = st.selectbox("Status", lista_status, index=idx_st, key=f"ed_st_{tipo_acompanhamento}_{id_editando}")
+
                     c4, c5, c6, c7 = st.columns([1.6, 1.8, 2.2, 3.4])
                     with c4:
                         ed_ano = st.selectbox("Ano", anos_ed_opcoes, index=idx_ano_ed, key=f"ed_ano_{tipo_acompanhamento}_{id_editando}")
@@ -2001,9 +2158,18 @@ def renderizar_painel_acompanhamento(tipo_acompanhamento, lista_status, dict_cor
                         ed_vig = st.text_input("Vigência", value=d_edit.get('vigencia', '') or '', placeholder="Ex: 60 meses", key=f"ed_vig_{tipo_acompanhamento}_{id_editando}")
                     with c7:
                         ed_obs = st.text_input("Observações", value=d_edit.get('observacoes', ''), key=f"ed_obs_{tipo_acompanhamento}_{id_editando}")
+                    ed_cid = ""
                     ed_val_prop = ""
                     ed_comissao = ""
                 else:
+                    c1, c2, c3 = st.columns([2, 3, 3])
+                    with c1:
+                        ed_cod = st.text_input("Código do Cliente", value=d_edit['codigo_cliente'], key=f"ed_cod_{tipo_acompanhamento}_{id_editando}")
+                    with c2:
+                        ed_nome = st.text_input("Nome do Cliente", value=d_edit.get('nome_cliente', ''), key=f"ed_nom_{tipo_acompanhamento}_{id_editando}")
+                    with c3: 
+                        ed_status = st.selectbox("Status", lista_status, index=idx_st, key=f"ed_st_{tipo_acompanhamento}_{id_editando}")
+
                     c4, c5, c6, c7 = st.columns([1.5, 1.8, 2.5, 2.2])
                     with c4:
                         ed_ano = st.selectbox("Ano", anos_ed_opcoes, index=idx_ano_ed, key=f"ed_ano_{tipo_acompanhamento}_{id_editando}")
@@ -2017,12 +2183,13 @@ def renderizar_painel_acompanhamento(tipo_acompanhamento, lista_status, dict_cor
                         idx_com = opcoes_com.index(com_atual) if com_atual in opcoes_com else None
                         ed_comissao = st.radio("Comissão", opcoes_com, index=idx_com, horizontal=True, key=f"ed_comissao_{tipo_acompanhamento}_{id_editando}")
                     ed_obs = st.text_input("Observações", value=d_edit.get('observacoes', ''), key=f"ed_obs_{tipo_acompanhamento}_{id_editando}")
+                    ed_cid = ""
                     ed_vig = ""
                 
                 b1, b2, b3, _ = st.columns([2, 2, 2, 4])
                 if b1.button("💾 Salvar Alterações", type="primary", use_container_width=True, key=f"ed_salv_{tipo_acompanhamento}"):
-                    val_prop_salv = formatar_valor_proposta(ed_val_prop) if not is_contrato else ""
-                    com_salv = (ed_comissao or "").strip() if not is_contrato else ""
+                    val_prop_salv = formatar_valor_proposta(ed_val_prop) if (not is_contrato and not is_prospect) else ""
+                    com_salv = (ed_comissao or "").strip() if (not is_contrato and not is_prospect) else ""
                     if salvar_acompanhamento(
                         id_editando,
                         usuario,
@@ -2035,18 +2202,20 @@ def renderizar_painel_acompanhamento(tipo_acompanhamento, lista_status, dict_cor
                         ed_obs,
                         ed_vig.strip() if is_contrato else "",
                         val_prop_salv,
-                        com_salv
+                        com_salv,
+                        ed_cid.strip() if is_prospect else ""
                     ):
                         st.session_state[key_edit_id] = None
                         st.session_state[key_pending_id] = None
                         st.rerun()
                 if b2.button("❌ Cancelar", use_container_width=True, key=f"ed_canc_{tipo_acompanhamento}"):
-                    for k_pfx in ["ed_cod", "ed_nom", "ed_st", "ed_ano", "ed_ms", "ed_vig", "ed_val_prop", "ed_comissao", "ed_obs"]:
+                    for k_pfx in ["ed_cod", "ed_nom", "ed_cid", "ed_st", "ed_ano", "ed_ms", "ed_vig", "ed_val_prop", "ed_comissao", "ed_obs"]:
                         st.session_state.pop(f"{k_pfx}_{tipo_acompanhamento}_{id_editando}", None)
                     st.session_state[key_edit_id] = None
                     st.session_state[key_pending_id] = None
                     st.rerun()
-                if b3.button("🗑️ Excluir Cliente", use_container_width=True, key=f"ed_del_{tipo_acompanhamento}"):
+                del_label = "🗑️ Excluir Prospect" if is_prospect else "🗑️ Excluir Cliente"
+                if b3.button(del_label, use_container_width=True, key=f"ed_del_{tipo_acompanhamento}"):
                     apagar_acompanhamento(id_editando)
                     st.session_state[key_edit_id] = None
                     st.session_state[key_pending_id] = None
@@ -2054,14 +2223,40 @@ def renderizar_painel_acompanhamento(tipo_acompanhamento, lista_status, dict_cor
             st.divider()
 
         arc = st.session_state[key_add_reset]
-        with st.expander("➕ Adicionar Novo Cliente", expanded=False):
-            c_cod, c_nom, c_st, c_mes = st.columns([2, 3, 3, 2])
-            with c_cod: novo_cod = st.text_input("Código", key=f"n_cod_{tipo_acompanhamento}_{arc}")
-            with c_nom: novo_nome = st.text_input("Nome do Cliente", key=f"n_nom_{tipo_acompanhamento}_{arc}")
-            with c_st: novo_st = st.selectbox("Status Inicial", lista_status, key=f"n_st_{tipo_acompanhamento}_{arc}")
-            with c_mes: novo_ms = st.selectbox("Mês de Alocação", meses_nomes, key=f"n_ms_{tipo_acompanhamento}_{arc}")
+        expander_label = "➕ Adicionar Novo Prospect" if is_prospect else "➕ Adicionar Novo Cliente"
+        with st.expander(expander_label, expanded=False):
+            if is_prospect:
+                c_cod, c_cid, c_nom, c_st = st.columns([2, 2.5, 3, 2.5])
+                with c_cod: novo_cod = st.text_input("Nº do Prospect", key=f"n_cod_{tipo_acompanhamento}_{arc}")
+                with c_cid: novo_cid = st.text_input("Cidade", key=f"n_cid_{tipo_acompanhamento}_{arc}")
+                with c_nom: novo_nome = st.text_input("Nome", key=f"n_nom_{tipo_acompanhamento}_{arc}")
+                with c_st: novo_st = st.selectbox("Status", lista_status, key=f"n_st_{tipo_acompanhamento}_{arc}")
 
-            if is_contrato:
+                c_ano, c_mes, c_obs, c_btn = st.columns([1.6, 1.8, 5.2, 1.4])
+                with c_ano:
+                    idx_ano_novo = anos_lista.index(ano_selecionado) if ano_selecionado in anos_lista else 2
+                    novo_ano = st.selectbox("Ano", anos_lista, index=idx_ano_novo, key=f"n_ano_{tipo_acompanhamento}_{arc}")
+                with c_mes:
+                    novo_ms = st.selectbox("Mês", meses_nomes, key=f"n_ms_{tipo_acompanhamento}_{arc}")
+                with c_obs:
+                    novo_obs = st.text_input("Obs.:", placeholder="Detalhes ou anotações...", key=f"n_obs_{tipo_acompanhamento}_{arc}")
+                with c_btn:
+                    st.write(""); st.write("")
+                    if st.button("Adicionar", key=f"btn_add_{tipo_acompanhamento}_{arc}", type="primary", use_container_width=True):
+                        if novo_cod.strip() and novo_nome.strip():
+                            novo_id = str(uuid.uuid4())
+                            if salvar_acompanhamento(novo_id, usuario, tipo_acompanhamento, novo_cod.strip(), novo_nome.strip(), novo_st, int(novo_ano), meses_nomes.index(novo_ms) + 1, novo_obs.strip(), "", "", "", novo_cid.strip()):
+                                st.session_state[key_add_reset] += 1
+                                st.rerun()
+                        else:
+                            st.warning("⚠️ Informe o Nº do Prospect e o Nome.")
+            elif is_contrato:
+                c_cod, c_nom, c_st, c_mes = st.columns([2, 3, 3, 2])
+                with c_cod: novo_cod = st.text_input("Código", key=f"n_cod_{tipo_acompanhamento}_{arc}")
+                with c_nom: novo_nome = st.text_input("Nome do Cliente", key=f"n_nom_{tipo_acompanhamento}_{arc}")
+                with c_st: novo_st = st.selectbox("Status Inicial", lista_status, key=f"n_st_{tipo_acompanhamento}_{arc}")
+                with c_mes: novo_ms = st.selectbox("Mês de Alocação", meses_nomes, key=f"n_ms_{tipo_acompanhamento}_{arc}")
+
                 c_vig, c_obs, c_btn = st.columns([2, 4, 1.2])
                 with c_vig: novo_vig = st.text_input("Vigência", placeholder="Ex: 60 meses", key=f"n_vig_{tipo_acompanhamento}_{arc}")
                 with c_obs: novo_obs = st.text_input("Observações", placeholder="Detalhes ou anotações...", key=f"n_obs_{tipo_acompanhamento}_{arc}")
@@ -2070,12 +2265,18 @@ def renderizar_painel_acompanhamento(tipo_acompanhamento, lista_status, dict_cor
                     if st.button("Adicionar", key=f"btn_add_{tipo_acompanhamento}_{arc}", type="primary", use_container_width=True):
                         if novo_cod.strip() and novo_nome.strip():
                             novo_id = str(uuid.uuid4())
-                            if salvar_acompanhamento(novo_id, usuario, tipo_acompanhamento, novo_cod.strip(), novo_nome.strip(), novo_st, ano_selecionado, meses_nomes.index(novo_ms) + 1, novo_obs.strip(), novo_vig.strip(), "", ""):
+                            if salvar_acompanhamento(novo_id, usuario, tipo_acompanhamento, novo_cod.strip(), novo_nome.strip(), novo_st, ano_selecionado, meses_nomes.index(novo_ms) + 1, novo_obs.strip(), novo_vig.strip(), "", "", ""):
                                 st.session_state[key_add_reset] += 1
                                 st.rerun()
                         else:
                             st.warning("⚠️ Informe o código e o nome do cliente.")
             else:
+                c_cod, c_nom, c_st, c_mes = st.columns([2, 3, 3, 2])
+                with c_cod: novo_cod = st.text_input("Código", key=f"n_cod_{tipo_acompanhamento}_{arc}")
+                with c_nom: novo_nome = st.text_input("Nome do Cliente", key=f"n_nom_{tipo_acompanhamento}_{arc}")
+                with c_st: novo_st = st.selectbox("Status Inicial", lista_status, key=f"n_st_{tipo_acompanhamento}_{arc}")
+                with c_mes: novo_ms = st.selectbox("Mês de Alocação", meses_nomes, key=f"n_ms_{tipo_acompanhamento}_{arc}")
+
                 c_val, c_com, c_obs, c_btn = st.columns([2.2, 2.0, 3.3, 1.3])
                 with c_val: novo_val_prop = st.text_input("Valor da Proposta (R$)", placeholder="Ex: R$ 15.000,00", key=f"n_val_prop_{tipo_acompanhamento}_{arc}")
                 with c_com: novo_comissao = st.radio("Comissão", ["20%", "10%"], horizontal=True, index=None, key=f"n_comissao_{tipo_acompanhamento}_{arc}")
@@ -2087,7 +2288,7 @@ def renderizar_painel_acompanhamento(tipo_acompanhamento, lista_status, dict_cor
                             novo_id = str(uuid.uuid4())
                             val_prop_fmt = formatar_valor_proposta(novo_val_prop)
                             com_fmt = (novo_comissao or "").strip()
-                            if salvar_acompanhamento(novo_id, usuario, tipo_acompanhamento, novo_cod.strip(), novo_nome.strip(), novo_st, ano_selecionado, meses_nomes.index(novo_ms) + 1, novo_obs.strip(), "", val_prop_fmt, com_fmt):
+                            if salvar_acompanhamento(novo_id, usuario, tipo_acompanhamento, novo_cod.strip(), novo_nome.strip(), novo_st, ano_selecionado, meses_nomes.index(novo_ms) + 1, novo_obs.strip(), "", val_prop_fmt, com_fmt, ""):
                                 st.session_state[key_add_reset] += 1
                                 st.rerun()
                         else:
@@ -2112,6 +2313,7 @@ def renderizar_painel_acompanhamento(tipo_acompanhamento, lista_status, dict_cor
                     "cor": dict_cores.get(st_atual, "⚪"),
                     "codigo": d.get('codigo_cliente', ''),
                     "nome": d.get('nome_cliente', ''),
+                    "cidade": d.get('cidade', '') or '',
                     "vigencia": d.get('vigencia', '') or '',
                     "valor_proposta": formatar_valor_proposta(d.get('valor_proposta', '') or ''),
                     "comissao": str(d.get('comissao', '') or '').strip()
@@ -2138,6 +2340,8 @@ def renderizar_painel_acompanhamento(tipo_acompanhamento, lista_status, dict_cor
 
         if is_contrato:
             renderizar_consolidado_contratos_vigencia(dados, ano_selecionado)
+        elif is_prospect:
+            renderizar_consolidado_prospects(dados, ano_selecionado, lista_status, dict_cores)
         else:
             renderizar_consolidado_vendas_comissao(dados, ano_selecionado)
 
@@ -2167,13 +2371,13 @@ if not st.session_state.autenticado:
     side_logo_html = _logo_html("cg-side-logo", "cg-side-logo-wrapper")
     st.sidebar.markdown(
         f'<div class="cg-side-brand">{side_logo_html}'
-        f'<div class="cg-side-name">Sistema Integrado</div></div>',
+        f'<div class="cg-side-name">Agenda do Consultor</div></div>',
         unsafe_allow_html=True,
     )
     
     _, col_login, _ = st.columns([1.1, 1.8, 1.1])
     with col_login:
-        cabecalho_pagina("Acesso ao Sistema Integrado", "Plataforma Corporativa Consigaz • Insira suas credenciais para continuar.")
+        cabecalho_pagina("Acesso à Agenda do Consultor", "Plataforma Corporativa Consigaz • Insira suas credenciais para continuar.")
 
         with st.form("form_login_sistema"):
             usuario_input = st.text_input("Usuário", placeholder="Digite seu usuário").strip().lower()
@@ -2229,7 +2433,7 @@ if st.session_state.troca_obrigatoria:
 side_logo_html = _logo_html("cg-side-logo", "cg-side-logo-wrapper")
 st.sidebar.markdown(
     f'<div class="cg-side-brand">{side_logo_html}'
-    f'<div class="cg-side-name">Central de Atendimentos</div></div>',
+    f'<div class="cg-side-name">Agenda do Consultor</div></div>',
     unsafe_allow_html=True,
 )
 
@@ -2251,6 +2455,7 @@ else:
         "📊 Agenda de Ocorrências",
         "📄 Status de Contratos",
         "💰 Status de Vendas",
+        "🎯 Indicação de Prospects",
         "📓 Bloco de Notas Pessoal"
     ]
     if st.session_state.e_supervisor:
@@ -2264,14 +2469,16 @@ if st.session_state.e_admin:
     aba_agenda = None
     aba_contratos = None
     aba_vendas = None
+    aba_prospects = None
     aba_notas = None
 else:
     aba_tratativa = abas_sistema[0]
     aba_agenda = abas_sistema[1]
     aba_contratos = abas_sistema[2]
     aba_vendas = abas_sistema[3]
-    aba_notas = abas_sistema[4]
-    aba_admin = abas_sistema[5] if st.session_state.e_supervisor else None
+    aba_prospects = abas_sistema[4]
+    aba_notas = abas_sistema[5]
+    aba_admin = abas_sistema[6] if st.session_state.e_supervisor else None
 
 if "nota_selecionada_id" not in st.session_state: st.session_state.nota_selecionada_id = None
 
@@ -3541,7 +3748,7 @@ if aba_agenda is not None:
                 st.markdown("🟢 **No Prazo**")
 
         with col_conteudo_agenda:
-            cabecalho_pagina("Módulo de Pós-Vendas & Atendimento", "Sistema Integrado de Gestão de Ocorrências por Prazos, SLAs e Geografia")
+            cabecalho_pagina("Módulo de Pós-Vendas & Atendimento", "Agenda do Consultor • Gestão de Ocorrências por Prazos, SLAs e Geografia")
 
             if arquivo_excel is not None:
                 try:
@@ -3825,7 +4032,22 @@ if aba_vendas is not None:
 
 
 # =====================================================================
-# ABA 5: BLOCO DE NOTAS PESSOAL
+# ABA 5: INDICAÇÃO DE PROSPECTS
+# =====================================================================
+if aba_prospects is not None:
+    with aba_prospects:
+        cabecalho_pagina("Indicação de Prospects", "Controle e acompanhamento de indicações de novos prospects.")
+        status_prospects = ["Prospect Lançado", "Abastecimento Realizado", "Cliente Não Fechado"]
+        cores_prospects = {
+            "Prospect Lançado": "🔵",
+            "Abastecimento Realizado": "🟢",
+            "Cliente Não Fechado": "🔴"
+        }
+        renderizar_painel_acompanhamento("prospect", status_prospects, cores_prospects)
+
+
+# =====================================================================
+# ABA 6: BLOCO DE NOTAS PESSOAL
 # =====================================================================
 if aba_notas is not None:
     with aba_notas:
