@@ -219,40 +219,58 @@ def _anexar_metadados_obs(obs_limpa, comissao="", valor_proposta="", cidade=""):
         partes.append(f"[[CIDADE:{cid_clean}]]")
     return "\n".join(partes).strip()
 
+def _processar_rows_acompanhamento(rows):
+    dados = {}
+    cache_vig = st.session_state.get("vigencia_local_cache", {})
+    cache_val = st.session_state.get("valor_proposta_local_cache", {})
+    cache_com = st.session_state.get("comissao_local_cache", {})
+    cache_cid = st.session_state.get("cidade_local_cache", {})
+    for row in (rows or []):
+        obs_limpa, com_obs, val_obs, cid_obs = _extrair_metadados_obs(row.get("observacoes", ""))
+        row["observacoes"] = obs_limpa
+
+        if row.get("vigencia") is None:
+            row["vigencia"] = cache_vig.get(row["id"], "")
+
+        val_db = str(row.get("valor_proposta") or "").strip()
+        if not val_db:
+            val_db = val_obs or cache_val.get(row["id"], "")
+        row["valor_proposta"] = val_db
+
+        com_db = str(row.get("comissao") or "").strip()
+        if not com_db:
+            com_db = com_obs or cache_com.get(row["id"], "")
+        row["comissao"] = com_db
+
+        cid_db = str(row.get("cidade") or "").strip()
+        if not cid_db:
+            cid_db = cid_obs or cache_cid.get(row["id"], "")
+        row["cidade"] = cid_db
+
+        dados[row["id"]] = row
+    return dados
+
 def carregar_acompanhamento(usuario, tipo):
     try:
         res = supabase.table("acompanhamento").select("*").eq("usuario", usuario).eq("tipo", tipo).execute()
-        dados = {}
-        cache_vig = st.session_state.get("vigencia_local_cache", {})
-        cache_val = st.session_state.get("valor_proposta_local_cache", {})
-        cache_com = st.session_state.get("comissao_local_cache", {})
-        cache_cid = st.session_state.get("cidade_local_cache", {})
-        for row in res.data:
-            obs_limpa, com_obs, val_obs, cid_obs = _extrair_metadados_obs(row.get("observacoes", ""))
-            row["observacoes"] = obs_limpa
-
-            if row.get("vigencia") is None:
-                row["vigencia"] = cache_vig.get(row["id"], "")
-
-            val_db = str(row.get("valor_proposta") or "").strip()
-            if not val_db:
-                val_db = val_obs or cache_val.get(row["id"], "")
-            row["valor_proposta"] = val_db
-
-            com_db = str(row.get("comissao") or "").strip()
-            if not com_db:
-                com_db = com_obs or cache_com.get(row["id"], "")
-            row["comissao"] = com_db
-
-            cid_db = str(row.get("cidade") or "").strip()
-            if not cid_db:
-                cid_db = cid_obs or cache_cid.get(row["id"], "")
-            row["cidade"] = cid_db
-
-            dados[row["id"]] = row
-        return dados
+        return _processar_rows_acompanhamento(res.data)
     except Exception:
         return {}
+
+def carregar_acompanhamento_usuarios(usuarios_lista, tipo):
+    if not usuarios_lista:
+        return {}
+    try:
+        res = supabase.table("acompanhamento").select("*").eq("tipo", tipo).in_("usuario", list(usuarios_lista)).execute()
+        return _processar_rows_acompanhamento(res.data)
+    except Exception:
+        try:
+            res = supabase.table("acompanhamento").select("*").eq("tipo", tipo).execute()
+            usuarios_set = set(usuarios_lista)
+            rows_filtradas = [r for r in (res.data or []) if r.get("usuario") in usuarios_set]
+            return _processar_rows_acompanhamento(rows_filtradas)
+        except Exception:
+            return {}
 
 def salvar_acompanhamento(id_reg, usuario, tipo, codigo_cliente, nome_cliente, status, ano, mes, observacoes="", vigencia="", valor_proposta="", comissao="", cidade=""):
     data_mod = datetime.now().strftime("%d/%m/%Y %H:%M")
@@ -387,18 +405,82 @@ def consultar_cnpj_api(cnpj):
         pass
     return None
 
-@st.cache_data(ttl=1800, show_spinner=False)
 def obter_ipca_acumulado_12m():
+    """
+    Consulta em tempo real o IPCA acumulado de 12 meses vigente no site oficial do IBGE
+    (https://www.ibge.gov.br/explica/inflacao.php), com redundância nas APIs oficiais
+    (IBGE SIDRA e Banco Central SGS). Retorna (valor_float, referencia_str) ou (None, None) em caso de erro.
+    """
+    meses_pt = ["Jan", "Fev", "Mar", "Abr", "Mai", "Jun", "Jul", "Ago", "Set", "Out", "Nov", "Dez"]
+    headers = {
+        "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36",
+        "Accept": "text/html,application/xhtml+xml,application/xml;q=0.9,application/json;q=0.8,*/*;q=0.7",
+        "Accept-Language": "pt-BR,pt;q=0.9,en-US;q=0.8,en;q=0.7",
+        "Cache-Control": "no-cache",
+        "Pragma": "no-cache",
+    }
+
+    # 1. Consulta direta em tempo real na página oficial do IBGE (Explica Inflação)
     try:
-        url = "https://www.ibge.gov.br/explica/inflacao.php"
-        resp = requests.get(url, timeout=5)
-        if resp.status_code == 200:
-            match = re.search(r'IPCA\s+acumulado\s+de\s+12\s+meses.*?([0-9]+,[0-9]+)\s*%', resp.text, re.IGNORECASE | re.DOTALL)
+        url_ibge = "https://www.ibge.gov.br/explica/inflacao.php"
+        resp = requests.get(url_ibge, headers=headers, timeout=6)
+        if resp.status_code == 200 and resp.text:
+            html_decodificado = html_lib.unescape(resp.text)
+            html_sem_scripts = re.sub(r'<(script|style)[^>]*>.*?</\1>', ' ', html_decodificado, flags=re.IGNORECASE | re.DOTALL)
+            texto_limpo = re.sub(r'<[^>]+>', ' ', html_sem_scripts)
+            texto_limpo = re.sub(r'\s+', ' ', texto_limpo).strip()
+
+            match = re.search(
+                r'IPCA\s+acumulado\s+de\s+12\s+meses\s*[:\-]?\s*([0-9]+,[0-9]+)\s*%\s*([A-Za-zçÇ]{3,9}\s*/\s*[0-9]{4})?',
+                texto_limpo,
+                re.IGNORECASE
+            )
             if match:
-                return float(match.group(1).replace(",", ".")), "IBGE (Web)"
+                val = float(match.group(1).replace(",", "."))
+                periodo = (match.group(2) or "").replace(" ", "").strip()
+                ref = f"{periodo} - IBGE" if periodo else "IBGE (Tempo Real)"
+                return val, ref
     except Exception:
         pass
-    return 4.63, "Out/2026 (Referência Oficial)"
+
+    # 2. Redundância em tempo real: API oficial SIDRA/IBGE (Tabela 1737, Variável 2265 - Acumulado 12 meses)
+    try:
+        url_sidra = "https://servicodados.ibge.gov.br/api/v3/agregados/1737/periodos/-1/variaveis/2265?localidades=N1[1]"
+        resp_sidra = requests.get(url_sidra, headers=headers, timeout=6)
+        if resp_sidra.status_code == 200:
+            data = resp_sidra.json()
+            resultado = data[0]["resultados"][0]
+            series = resultado.get("series") or resultado.get("séries")
+            serie = series[0].get("serie") or series[0].get("série")
+            ultimo_periodo = sorted(serie.keys())[-1]
+            val_str = str(serie[ultimo_periodo]).strip()
+            if val_str and val_str not in ("-", "..", "...", "X"):
+                val = float(val_str.replace(",", "."))
+                if len(ultimo_periodo) == 6 and ultimo_periodo.isdigit():
+                    mes_idx = int(ultimo_periodo[4:6]) - 1
+                    ano_str = ultimo_periodo[0:4]
+                    periodo_fmt = f"{meses_pt[mes_idx]}/{ano_str}" if 0 <= mes_idx < 12 else ultimo_periodo
+                else:
+                    periodo_fmt = ultimo_periodo
+                return val, f"{periodo_fmt} - IBGE API"
+    except Exception:
+        pass
+
+    # 3. Redundância em tempo real: API oficial Banco Central SGS (Série 13522 - IPCA Acumulado 12 meses)
+    try:
+        url_bcb = "https://api.bcb.gov.br/dados/serie/bcdata.sgs.13522/dados/ultimos/1?formato=json"
+        resp_bcb = requests.get(url_bcb, headers=headers, timeout=6)
+        if resp_bcb.status_code == 200:
+            data_bcb = resp_bcb.json()
+            if data_bcb and isinstance(data_bcb, list):
+                val = float(str(data_bcb[0]["valor"]).replace(",", "."))
+                data_obj = datetime.strptime(data_bcb[0]["data"], "%d/%m/%Y")
+                periodo_fmt = f"{meses_pt[data_obj.month - 1]}/{data_obj.year}"
+                return val, f"{periodo_fmt} - BCB/IBGE"
+    except Exception:
+        pass
+
+    return None, None
 
 def formatar_ci_num(ci_str):
     digits = re.sub(r'\D', '', str(ci_str))
@@ -1000,19 +1082,22 @@ def renderizar_kanban_interativo_html(tipo_acompanhamento, cards_por_mes, meses_
             nome = html_lib.escape(str(item["nome"]))
             vig = html_lib.escape(str(item.get("vigencia", "") or "").strip())
             cid_prospect = html_lib.escape(str(item.get("cidade", "") or "").strip())
+            usr_dono = html_lib.escape(str(item.get("usuario", "") or "").strip())
             val_prop_raw = str(item.get("valor_proposta", "") or "").strip()
             val_prop = html_lib.escape(val_prop_raw)
             comissao = str(item.get("comissao", "") or "").strip()
             is_selected = "selected-card" if str(item["id"]) == str(id_editando) else ""
             nome_div = f'<div class="kb-card-name">{nome}</div>' if nome else ""
 
-            meta_div = ""
+            partes_meta = []
+            if usr_dono:
+                partes_meta.append(f'<div class="kb-card-meta kb-card-user">👤 {usr_dono}</div>')
+
             if is_contrato and vig:
-                meta_div = f'<div class="kb-card-meta-group"><div class="kb-card-meta kb-card-vig">📅 {vig}</div></div>'
+                partes_meta.append(f'<div class="kb-card-meta kb-card-vig">📅 {vig}</div>')
             elif is_prospect and cid_prospect:
-                meta_div = f'<div class="kb-card-meta-group"><div class="kb-card-meta kb-card-vig">📍 {cid_prospect}</div></div>'
+                partes_meta.append(f'<div class="kb-card-meta kb-card-vig">📍 {cid_prospect}</div>')
             elif not is_contrato and not is_prospect:
-                partes_meta = []
                 if val_prop:
                     partes_meta.append(f'<div class="kb-card-meta kb-card-val-neutro">💰 {val_prop}</div>')
                 if comissao in ("20%", "10%"):
@@ -1028,8 +1113,8 @@ def renderizar_kanban_interativo_html(tipo_acompanhamento, cards_por_mes, meses_
                         partes_meta.append(
                             f'<div class="kb-card-meta {classe_com}">💵 {html_lib.escape(comissao)}</div>'
                         )
-                if partes_meta:
-                    meta_div = f'<div class="kb-card-meta-group">{"".join(partes_meta)}</div>'
+
+            meta_div = f'<div class="kb-card-meta-group">{"".join(partes_meta)}</div>' if partes_meta else ""
 
             cards_html += f"""
             <div class="kb-card {is_selected}" draggable="true" data-id="{cid}" data-status="{st_atual}"
@@ -1062,6 +1147,7 @@ def renderizar_kanban_interativo_html(tipo_acompanhamento, cards_por_mes, meses_
         nome_txt = str(item.get("nome", "") or "").strip()
         val_txt = str(item.get("valor_proposta", "") or "").strip()
         com_txt = str(item.get("comissao", "") or "").strip()
+        tem_usr = bool(str(item.get("usuario", "") or "").strip())
         tem_vig = is_contrato and bool(str(item.get("vigencia", "") or "").strip())
         tem_cid = is_prospect and bool(str(item.get("cidade", "") or "").strip())
         tem_val = (not is_contrato and not is_prospect) and bool(val_txt)
@@ -1070,6 +1156,8 @@ def renderizar_kanban_interativo_html(tipo_acompanhamento, cards_por_mes, meses_
         if nome_txt:
             linhas_nome = max(1, (len(nome_txt) + 15) // 16)
             alt += 3 + (linhas_nome * 16)
+        if tem_usr:
+            alt += 5 + 23
         if tem_vig or tem_cid:
             alt += 5 + 23
         if tem_val:
@@ -1234,6 +1322,12 @@ def renderizar_kanban_interativo_html(tipo_acompanhamento, cards_por_mes, meses_
             word-wrap: break-word;
             overflow-wrap: break-word;
             white-space: normal;
+        }}
+        .kb-card-user {{
+            background: #EEF2FF;
+            color: #1E3A8A;
+            border: 1px solid #C7D2FE;
+            font-weight: 700;
         }}
         .kb-card-vig {{
             background: #EFF6FF;
@@ -1890,10 +1984,65 @@ def renderizar_consolidado_prospects(dados, ano_selecionado, lista_status, dict_
     df_prospects = pd.DataFrame(linhas_tabela)
     st.dataframe(df_prospects, hide_index=True, use_container_width=True)
 
+# --- CONSOLIDAÇÃO POR USUÁRIO PADRÃO (EXCLUSIVO SUPERVISOR) ---
+def renderizar_resumo_supervisor_usuarios(dados, ano_selecionado, tipo_acompanhamento, lista_status, dict_cores, usuarios_exibidos):
+    if not usuarios_exibidos:
+        return
+
+    st.markdown(f"#### 👥 Acompanhamento por Usuário Padrão ({ano_selecionado})")
+    linhas = []
+    for u_nome in sorted(usuarios_exibidos):
+        regs_u = [
+            d for d in dados.values()
+            if isinstance(d, dict)
+            and str(d.get("usuario", "")).strip() == u_nome
+            and int(d.get("ano", 0)) == ano_selecionado
+        ]
+        linha = {"Usuário Padrão": u_nome}
+        for st_name in lista_status:
+            cor = dict_cores.get(st_name, "⚪")
+            linha[f"{cor} {st_name}"] = sum(1 for r in regs_u if str(r.get("status", "")).strip() == st_name)
+        linha["Total Registros"] = len(regs_u)
+
+        if tipo_acompanhamento == "venda":
+            val_prop_tot = 0.0
+            val_prop_exec = 0.0
+            val_com_tot = 0.0
+            for r in regs_u:
+                v_num = parse_valor_moeda(r.get("valor_proposta", "")) or 0.0
+                val_prop_tot += v_num
+                if str(r.get("status", "")).strip().lower() == "instalação / serviço executado":
+                    val_prop_exec += v_num
+                    com_sel = str(r.get("comissao", "") or "").strip()
+                    if com_sel == "20%":
+                        val_com_tot += v_num * 0.20
+                    elif com_sel == "10%":
+                        val_com_tot += v_num * 0.10
+            linha["Propostas (Total)"] = formatar_moeda_brl(val_prop_tot)
+            linha["Propostas Executadas"] = formatar_moeda_brl(val_prop_exec)
+            linha["Comissões Executadas"] = formatar_moeda_brl(val_com_tot)
+
+        linhas.append(linha)
+
+    if linhas:
+        st.dataframe(pd.DataFrame(linhas), hide_index=True, use_container_width=True)
+
 # --- GERENCIADOR DO PAINEL KANBAN (CONTRATOS, VENDAS E PROSPECTS) COM ESTILO VISUAL ---
 def renderizar_painel_acompanhamento(tipo_acompanhamento, lista_status, dict_cores):
     usuario = st.session_state.usuario_atual
-    dados = carregar_acompanhamento(usuario, tipo_acompanhamento)
+    is_supervisor = bool(st.session_state.get("e_supervisor", False))
+
+    if is_supervisor:
+        banco_users_ac = carregar_banco_usuarios()
+        usuarios_padrao = sorted([
+            u for u, info in banco_users_ac.items()
+            if str(info.get("nivel_acesso", "convencional")).strip().lower() == "convencional"
+        ])
+        dados_todos_padrao = carregar_acompanhamento_usuarios(usuarios_padrao, tipo_acompanhamento)
+    else:
+        usuarios_padrao = [usuario]
+        dados_todos_padrao = carregar_acompanhamento(usuario, tipo_acompanhamento)
+
     meses_nomes = ["Jan", "Fev", "Mar", "Abr", "Mai", "Jun", "Jul", "Ago", "Set", "Out", "Nov", "Dez"]
     anos_lista = [2024, 2025, 2026, 2027, 2028, 2029, 2030]
     is_contrato = (tipo_acompanhamento == "contrato")
@@ -1945,13 +2094,13 @@ def renderizar_painel_acompanhamento(tipo_acompanhamento, lista_status, dict_cor
                 action = evt.get("action")
                 target_id = evt.get("id")
 
-                if action == "move" and target_id in dados:
-                    novo_mes = int(evt.get("mes", dados[target_id]["mes"]))
-                    reg_atual = dados[target_id]
+                if action == "move" and target_id in dados_todos_padrao:
+                    novo_mes = int(evt.get("mes", dados_todos_padrao[target_id]["mes"]))
+                    reg_atual = dados_todos_padrao[target_id]
                     if int(reg_atual["mes"]) != novo_mes:
                         ok_move = salvar_acompanhamento(
                             target_id,
-                            usuario,
+                            reg_atual.get("usuario", usuario),
                             tipo_acompanhamento,
                             reg_atual["codigo_cliente"],
                             reg_atual.get("nome_cliente", ""),
@@ -1969,13 +2118,13 @@ def renderizar_painel_acompanhamento(tipo_acompanhamento, lista_status, dict_cor
                                 st.session_state[f"ed_ms_{tipo_acompanhamento}_{target_id}"] = meses_nomes[novo_mes - 1]
                             st.rerun()
 
-                elif action == "change_status" and target_id in dados:
+                elif action == "change_status" and target_id in dados_todos_padrao:
                     novo_status = evt.get("status")
-                    reg_atual = dados[target_id]
+                    reg_atual = dados_todos_padrao[target_id]
                     if novo_status in lista_status and reg_atual.get("status") != novo_status:
                         ok_status = salvar_acompanhamento(
                             target_id,
-                            usuario,
+                            reg_atual.get("usuario", usuario),
                             tipo_acompanhamento,
                             reg_atual["codigo_cliente"],
                             reg_atual.get("nome_cliente", ""),
@@ -1993,14 +2142,14 @@ def renderizar_painel_acompanhamento(tipo_acompanhamento, lista_status, dict_cor
                                 st.session_state[f"ed_st_{tipo_acompanhamento}_{target_id}"] = novo_status
                             st.rerun()
 
-                elif action == "select" and target_id in dados:
+                elif action == "select" and target_id in dados_todos_padrao:
                     curr_edit = st.session_state[key_edit_id]
-                    if curr_edit is None or curr_edit == target_id or curr_edit not in dados:
+                    if curr_edit is None or curr_edit == target_id or curr_edit not in dados_todos_padrao:
                         st.session_state[key_edit_id] = target_id
                         st.session_state[key_pending_id] = None
                         st.rerun()
                     else:
-                        d_curr = dados[curr_edit]
+                        d_curr = dados_todos_padrao[curr_edit]
                         val_cod = st.session_state.get(f"ed_cod_{tipo_acompanhamento}_{curr_edit}", d_curr["codigo_cliente"])
                         val_nom = st.session_state.get(f"ed_nom_{tipo_acompanhamento}_{curr_edit}", d_curr.get("nome_cliente", ""))
                         val_cid = st.session_state.get(f"ed_cid_{tipo_acompanhamento}_{curr_edit}", d_curr.get("cidade", "") or "")
@@ -2045,6 +2194,28 @@ def renderizar_painel_acompanhamento(tipo_acompanhamento, lista_status, dict_cor
     
     with col_menu_ac:
         st.markdown("### 📌 Filtros")
+        if is_supervisor:
+            usuarios_selecionados = st.multiselect(
+                "👥 Filtrar Usuários Padrão",
+                options=usuarios_padrao,
+                default=[],
+                placeholder="Todos os usuários padrão",
+                key=f"filtro_usuarios_padrao_{tipo_acompanhamento}"
+            )
+            if usuarios_selecionados:
+                usuarios_ativos_set = set(usuarios_selecionados)
+                dados = {k: v for k, v in dados_todos_padrao.items() if v.get("usuario") in usuarios_ativos_set}
+                usuarios_exibidos = sorted(list(usuarios_ativos_set))
+                st.caption(f"🔎 Acompanhando **{len(usuarios_exibidos)}** de **{len(usuarios_padrao)}** usuário(s) padrão.")
+            else:
+                dados = dados_todos_padrao
+                usuarios_exibidos = usuarios_padrao
+                st.caption(f"👥 Exibindo todos os usuários padrão (**{len(usuarios_padrao)}**).")
+        else:
+            usuarios_selecionados = []
+            usuarios_exibidos = [usuario]
+            dados = dados_todos_padrao
+
         ano_selecionado = st.selectbox("📅 Selecione o Ano", anos_lista, index=2, key=f"ano_sel_{tipo_acompanhamento}")
         filtro_status = st.selectbox("🏷️ Filtrar por Status", ["Todos"] + lista_status, key=f"filtro_st_{tipo_acompanhamento}")
         
@@ -2055,6 +2226,9 @@ def renderizar_painel_acompanhamento(tipo_acompanhamento, lista_status, dict_cor
             st.markdown(f"{cor} **{st_name}**")
 
     with col_conteudo_ac:
+        if is_supervisor and not usuarios_padrao:
+            st.info("ℹ️ Nenhum usuário padrão (convencional) cadastrado no sistema para acompanhamento.")
+
         id_editando = st.session_state[key_edit_id]
         pending_id = st.session_state[key_pending_id]
 
@@ -2084,7 +2258,7 @@ def renderizar_painel_acompanhamento(tipo_acompanhamento, lista_status, dict_cor
 
                     if salvar_acompanhamento(
                         id_editando,
-                        usuario,
+                        d_edit.get("usuario", usuario),
                         tipo_acompanhamento,
                         str(ed_cod_cur).strip(),
                         str(ed_nom_cur).strip(),
@@ -2113,6 +2287,8 @@ def renderizar_painel_acompanhamento(tipo_acompanhamento, lista_status, dict_cor
                     st.rerun()
 
             st.markdown("### ✏️ Edição de Prospect" if is_prospect else "### ✏️ Edição de Cliente")
+            if is_supervisor:
+                st.caption(f"👤 Usuário Padrão Responsável: **{d_edit.get('usuario', '')}**")
             with st.container(border=True):
                 anos_ed_opcoes = sorted(list(set(anos_lista + [int(d_edit['ano'])])))
                 idx_ano_ed = anos_ed_opcoes.index(int(d_edit['ano']))
@@ -2192,7 +2368,7 @@ def renderizar_painel_acompanhamento(tipo_acompanhamento, lista_status, dict_cor
                     com_salv = (ed_comissao or "").strip() if (not is_contrato and not is_prospect) else ""
                     if salvar_acompanhamento(
                         id_editando,
-                        usuario,
+                        d_edit.get("usuario", usuario),
                         tipo_acompanhamento,
                         ed_cod.strip(),
                         ed_nome.strip(),
@@ -2225,6 +2401,23 @@ def renderizar_painel_acompanhamento(tipo_acompanhamento, lista_status, dict_cor
         arc = st.session_state[key_add_reset]
         expander_label = "➕ Adicionar Novo Prospect" if is_prospect else "➕ Adicionar Novo Cliente"
         with st.expander(expander_label, expanded=False):
+            if is_supervisor:
+                if usuarios_padrao:
+                    default_u_idx = 0
+                    if len(usuarios_selecionados) == 1 and usuarios_selecionados[0] in usuarios_padrao:
+                        default_u_idx = usuarios_padrao.index(usuarios_selecionados[0])
+                    usuario_destino_novo = st.selectbox(
+                        "👤 Usuário Padrão Responsável",
+                        usuarios_padrao,
+                        index=default_u_idx,
+                        key=f"n_usr_dest_{tipo_acompanhamento}_{arc}"
+                    )
+                else:
+                    usuario_destino_novo = ""
+                    st.warning("⚠️ Cadastre ao menos um usuário padrão no Painel Admin para vincular novos registros.")
+            else:
+                usuario_destino_novo = usuario
+
             if is_prospect:
                 c_cod, c_cid, c_nom, c_st = st.columns([2, 2.5, 3, 2.5])
                 with c_cod: novo_cod = st.text_input("Nº do Prospect", key=f"n_cod_{tipo_acompanhamento}_{arc}")
@@ -2243,9 +2436,11 @@ def renderizar_painel_acompanhamento(tipo_acompanhamento, lista_status, dict_cor
                 with c_btn:
                     st.write(""); st.write("")
                     if st.button("Adicionar", key=f"btn_add_{tipo_acompanhamento}_{arc}", type="primary", use_container_width=True):
-                        if novo_cod.strip() and novo_nome.strip():
+                        if not usuario_destino_novo:
+                            st.warning("⚠️ Selecione um usuário padrão responsável.")
+                        elif novo_cod.strip() and novo_nome.strip():
                             novo_id = str(uuid.uuid4())
-                            if salvar_acompanhamento(novo_id, usuario, tipo_acompanhamento, novo_cod.strip(), novo_nome.strip(), novo_st, int(novo_ano), meses_nomes.index(novo_ms) + 1, novo_obs.strip(), "", "", "", novo_cid.strip()):
+                            if salvar_acompanhamento(novo_id, usuario_destino_novo, tipo_acompanhamento, novo_cod.strip(), novo_nome.strip(), novo_st, int(novo_ano), meses_nomes.index(novo_ms) + 1, novo_obs.strip(), "", "", "", novo_cid.strip()):
                                 st.session_state[key_add_reset] += 1
                                 st.rerun()
                         else:
@@ -2263,9 +2458,11 @@ def renderizar_painel_acompanhamento(tipo_acompanhamento, lista_status, dict_cor
                 with c_btn:
                     st.write(""); st.write("")
                     if st.button("Adicionar", key=f"btn_add_{tipo_acompanhamento}_{arc}", type="primary", use_container_width=True):
-                        if novo_cod.strip() and novo_nome.strip():
+                        if not usuario_destino_novo:
+                            st.warning("⚠️ Selecione um usuário padrão responsável.")
+                        elif novo_cod.strip() and novo_nome.strip():
                             novo_id = str(uuid.uuid4())
-                            if salvar_acompanhamento(novo_id, usuario, tipo_acompanhamento, novo_cod.strip(), novo_nome.strip(), novo_st, ano_selecionado, meses_nomes.index(novo_ms) + 1, novo_obs.strip(), novo_vig.strip(), "", "", ""):
+                            if salvar_acompanhamento(novo_id, usuario_destino_novo, tipo_acompanhamento, novo_cod.strip(), novo_nome.strip(), novo_st, ano_selecionado, meses_nomes.index(novo_ms) + 1, novo_obs.strip(), novo_vig.strip(), "", "", ""):
                                 st.session_state[key_add_reset] += 1
                                 st.rerun()
                         else:
@@ -2284,11 +2481,13 @@ def renderizar_painel_acompanhamento(tipo_acompanhamento, lista_status, dict_cor
                 with c_btn:
                     st.write(""); st.write("")
                     if st.button("Adicionar", key=f"btn_add_{tipo_acompanhamento}_{arc}", type="primary", use_container_width=True):
-                        if novo_cod.strip() and novo_nome.strip():
+                        if not usuario_destino_novo:
+                            st.warning("⚠️ Selecione um usuário padrão responsável.")
+                        elif novo_cod.strip() and novo_nome.strip():
                             novo_id = str(uuid.uuid4())
                             val_prop_fmt = formatar_valor_proposta(novo_val_prop)
                             com_fmt = (novo_comissao or "").strip()
-                            if salvar_acompanhamento(novo_id, usuario, tipo_acompanhamento, novo_cod.strip(), novo_nome.strip(), novo_st, ano_selecionado, meses_nomes.index(novo_ms) + 1, novo_obs.strip(), "", val_prop_fmt, com_fmt, ""):
+                            if salvar_acompanhamento(novo_id, usuario_destino_novo, tipo_acompanhamento, novo_cod.strip(), novo_nome.strip(), novo_st, ano_selecionado, meses_nomes.index(novo_ms) + 1, novo_obs.strip(), "", val_prop_fmt, com_fmt, ""):
                                 st.session_state[key_add_reset] += 1
                                 st.rerun()
                         else:
@@ -2313,6 +2512,7 @@ def renderizar_painel_acompanhamento(tipo_acompanhamento, lista_status, dict_cor
                     "cor": dict_cores.get(st_atual, "⚪"),
                     "codigo": d.get('codigo_cliente', ''),
                     "nome": d.get('nome_cliente', ''),
+                    "usuario": str(d.get('usuario', '') or '').strip() if is_supervisor else "",
                     "cidade": d.get('cidade', '') or '',
                     "vigencia": d.get('vigencia', '') or '',
                     "valor_proposta": formatar_valor_proposta(d.get('valor_proposta', '') or ''),
@@ -2344,6 +2544,16 @@ def renderizar_painel_acompanhamento(tipo_acompanhamento, lista_status, dict_cor
             renderizar_consolidado_prospects(dados, ano_selecionado, lista_status, dict_cores)
         else:
             renderizar_consolidado_vendas_comissao(dados, ano_selecionado)
+
+        if is_supervisor and usuarios_exibidos:
+            renderizar_resumo_supervisor_usuarios(
+                dados=dados,
+                ano_selecionado=ano_selecionado,
+                tipo_acompanhamento=tipo_acompanhamento,
+                lista_status=lista_status,
+                dict_cores=dict_cores,
+                usuarios_exibidos=usuarios_exibidos
+            )
 
 # --- GERENCIAMENTO DE ESTADO DE AUTENTICAÇÃO E SESSÃO ---
 if "autenticado" not in st.session_state: st.session_state.autenticado = False
@@ -3444,9 +3654,21 @@ Obs.: {observacoes}"""
                 ipca_api, ipca_periodo = obter_ipca_acumulado_12m()
                 if ipca_api is not None:
                     ipca_vigente = ipca_api
-                    st.success(f"📊 **IPCA Acumulado de 12 meses (Fonte oficial, referência {ipca_periodo}):** `{ipca_vigente:.2f}%`")
+                    st.success(f"📊 **IPCA Acumulado de 12 meses (Consulta em tempo real — {ipca_periodo}):** `{ipca_vigente:.2f}%`")
                 else:
-                    ipca_vigente = st.number_input("IPCA acumulado de 12 meses (%) - informado manualmente", min_value=0.0, value=4.58, step=0.01, format="%.2f", key=f"ipca_manual_{rca}")
+                    st.warning(
+                        "⚠️ **Erro ao consultar a inflação em tempo real.** "
+                        "Não foi possível obter o índice atualizado no site do IBGE no momento. "
+                        "Sugerimos informar o valor do **IPCA acumulado de 12 meses (%)** de forma manual abaixo:"
+                    )
+                    ipca_vigente = st.number_input(
+                        "IPCA acumulado de 12 meses (%) — Preenchimento Manual",
+                        min_value=0.0,
+                        value=0.0,
+                        step=0.01,
+                        format="%.2f",
+                        key=f"ipca_manual_{rca}"
+                    )
 
                 col_an1, col_an2 = st.columns(2)
                 with col_an1: preco_anterior_input = st.text_input("Preço Anterior (R$)", value="7,7400", key=f"preco_ant_{rca}")
@@ -3463,6 +3685,9 @@ Obs.: {observacoes}"""
                     pass
 
                 if st.button("📝 Gerar Texto de Aniversário de Contrato", type="primary"):
+                    if ipca_api is None and ipca_vigente <= 0.0:
+                        st.warning("⚠️ **Atenção:** A consulta automática falhou e o IPCA manual está em 0,00%. Informe o índice manualmente acima caso necessário.")
+
                     if clausula_contrato == "Não":
                         st.warning("⚠️ **Atenção:** O cliente selecionado não possui cláusula de reajuste em contrato.")
 
@@ -3495,6 +3720,9 @@ Obs.: {observacoes}"""
                 ci_input = st.text_input("Número da C.I. (9 ou 11 dígitos)", placeholder="Ex: 588358982 ou 588.358.982", key=f"ci_num_{rca}")
 
                 if st.button("📝 Gerar Texto Final com C.I.", type="primary"):
+                    if ipca_api is None and ipca_vigente <= 0.0:
+                        st.warning("⚠️ **Atenção:** A consulta automática falhou e o IPCA manual está em 0,00%. Informe o índice manualmente acima caso necessário.")
+
                     clausula_txt = "\n\nCliente possui cláusula em contrato." if clausula_contrato == "Sim" else ""
                     
                     p_ant_fmt = preco_anterior_input.strip()
