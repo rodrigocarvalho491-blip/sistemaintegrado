@@ -1,8 +1,9 @@
 streamlit
 pandas
 numpy
+requests
+altair
 openpyxl
 fpdf
 pillow
-requests
 supabase

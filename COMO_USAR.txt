@@ -1,0 +1,23 @@
+AGENDA DO CONSULTOR CONSIGAZ — SEPARAÇÃO FÁCIL
+
+Todos os arquivos ficam JUNTOS na mesma pasta (sem subpastas complicadas):
+
+- app.py             -> Arquivo principal (login, abas e logout). Use este no Streamlit Cloud.
+- banco.py           -> Conexão com o Supabase (usuários, notas e acompanhamentos).
+- visual.py          -> Logo, cores (CSS), cabeçalho e botão de copiar.
+- kanban.py          -> Quadros Kanban e consolidados (Contratos, Vendas e Prospects).
+- aba_tratativa.py   -> Aba Tratativa de Ocorrências (os 5 módulos + CNPJ, IPCA e PDF).
+- aba_agenda.py      -> Aba Agenda de Ocorrências (+ leitura de planilhas Excel/HTML).
+- aba_notas.py       -> Aba Bloco de Notas Pessoal.
+- aba_admin.py       -> Painel Admin / Supervisor.
+- requirements.txt   -> Lista de bibliotecas usadas no Streamlit Cloud.
+
+COMO SUBIR NO GITHUB (PASSO A PASSO):
+1. Extraia este arquivo .zip no seu computador.
+2. Mantenha os arquivos de logo (logo.png e logo_2.png, se você já usa no repositório)
+   na mesma pasta principal do GitHub.
+3. No GitHub, clique em "Add file" -> "Upload files" e arraste todos os arquivos acima
+   (substituindo o app.py antigo).
+4. No Streamlit Cloud, confira que o "Main file path" continua sendo: app.py
+5. Não precisa mexer nos Secrets do Supabase: as chaves continuam sendo lidas exatamente
+   da mesma forma (st.secrets["supabase"]["URL"] e st.secrets["supabase"]["KEY"]).
