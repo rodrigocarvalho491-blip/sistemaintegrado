@@ -1,0 +1,3 @@
+[supabase]
+URL = "https://SEU_PROJETO.supabase.co"
+KEY = "SUA_CHAVE_ANON_PUBLIC_AQUI"
