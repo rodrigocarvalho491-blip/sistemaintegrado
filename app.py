@@ -51,62 +51,6 @@ def init_supabase() -> Client:
 
 supabase = init_supabase()
 
-# --- CATÁLOGO DE CILINDROS E TANQUES (COMODATO -> PESO EM KG) ---
-TANQUES_PESOS = [
-    ("P13", 13),
-    ("P20", 20),
-    ("P45", 45),
-    ("B100", 100),
-    ("B125", 125),
-    ("B190", 190),
-    ("B500", 500),
-    ("B1000", 1000),
-    ("B2000", 2000),
-    ("B2500", 2500),
-    ("B4000", 4000),
-    ("B60000", 60000),
-]
-TANQUES_DICT = dict(TANQUES_PESOS)
-TANQUES_OPCOES_LABEL = [f"{modelo} -> {peso}kgs" for modelo, peso in TANQUES_PESOS]
-LABEL_TO_MODELO = {f"{modelo} -> {peso}kgs": modelo for modelo, peso in TANQUES_PESOS}
-MODELO_TO_LABEL = {modelo: f"{modelo} -> {peso}kgs" for modelo, peso in TANQUES_PESOS}
-
-def formatar_kg_brl(valor_kg):
-    try:
-        val_int = int(round(float(valor_kg)))
-    except (TypeError, ValueError):
-        val_int = 0
-    return f"{val_int:,}".replace(",", ".") + " kgs"
-
-def calcular_comodato_itens(itens_lista):
-    """Recebe lista de dicts [{'modelo': 'B190', 'qtd': 2}, ...] e retorna (total_kg, resumo_str, itens_normalizados)."""
-    agrupado = {}
-    for item in (itens_lista or []):
-        if not isinstance(item, dict):
-            continue
-        mod = str(item.get("modelo", "")).strip().upper()
-        if mod not in TANQUES_DICT:
-            continue
-        try:
-            qtd = int(item.get("qtd", 0))
-        except (TypeError, ValueError):
-            qtd = 0
-        if qtd <= 0:
-            continue
-        agrupado[mod] = agrupado.get(mod, 0) + qtd
-
-    itens_norm = []
-    total_kg = 0
-    partes_resumo = []
-    for mod, peso in TANQUES_PESOS:
-        if mod in agrupado:
-            q = agrupado[mod]
-            itens_norm.append({"modelo": mod, "qtd": q})
-            total_kg += q * peso
-            partes_resumo.append(f"{q}x {mod}")
-
-    return total_kg, " + ".join(partes_resumo), itens_norm
-
 # --- CAMADA DE PERSISTÊNCIA NA NUVEM (SUPABASE) ---
 def carregar_banco_usuarios():
     try:
@@ -237,10 +181,11 @@ def apagar_nota(nota_id):
     try:
         supabase.table("notas").delete().eq("id", nota_id).execute()
         return True
-    except Exception:
+    except Exception as e:
+        st.error(f"Erro ao apagar nota: {e}")
         return False
 
-# --- FUNÇÕES DE PERSISTÊNCIA: CONTRATOS, VENDAS, PROSPECTS, REATIVAÇÃO & CONSUMO EXTRA ---
+# --- FUNÇÕES DE PERSISTÊNCIA: CONTRATOS, VENDAS & PROSPECTS ---
 def parse_valor_moeda(val_raw):
     txt = " ".join(str(val_raw or "").split()).strip()
     if not txt:
@@ -284,7 +229,6 @@ def _extrair_metadados_obs(obs_raw):
     comissao_extraida = ""
     val_prop_extraido = ""
     cidade_extraida = ""
-    comodato_itens_extraidos = []
 
     m_com = re.search(r'\[\[COMISSAO:(20%|10%)\]\]', txt)
     if m_com:
@@ -301,20 +245,9 @@ def _extrair_metadados_obs(obs_raw):
         cidade_extraida = m_cid.group(1).strip()
         txt = re.sub(r'\s*\[\[CIDADE:.*?\]\]', '', txt)
 
-    m_cmd = re.search(r'\[\[COMODATO_ITENS:(.*?)\]\]', txt)
-    if m_cmd:
-        raw_cmd = m_cmd.group(1).strip()
-        try:
-            parsed = json.loads(raw_cmd)
-            if isinstance(parsed, list):
-                _, _, comodato_itens_extraidos = calcular_comodato_itens(parsed)
-        except Exception:
-            pass
-        txt = re.sub(r'\s*\[\[COMODATO_ITENS:.*?\]\]', '', txt)
+    return txt.strip(), comissao_extraida, val_prop_extraido, cidade_extraida
 
-    return txt.strip(), comissao_extraida, val_prop_extraido, cidade_extraida, comodato_itens_extraidos
-
-def _anexar_metadados_obs(obs_limpa, comissao="", valor_proposta="", cidade="", comodato_itens=None):
+def _anexar_metadados_obs(obs_limpa, comissao="", valor_proposta="", cidade=""):
     partes = []
     base = str(obs_limpa or "").strip()
     if base:
@@ -328,10 +261,6 @@ def _anexar_metadados_obs(obs_limpa, comissao="", valor_proposta="", cidade="", 
     cid_clean = str(cidade or "").strip()
     if cid_clean:
         partes.append(f"[[CIDADE:{cid_clean}]]")
-    if comodato_itens:
-        _, _, itens_norm = calcular_comodato_itens(comodato_itens)
-        if itens_norm:
-            partes.append(f"[[COMODATO_ITENS:{json.dumps(itens_norm, ensure_ascii=False)}]]")
     return "\n".join(partes).strip()
 
 def _processar_rows_acompanhamento(rows):
@@ -340,9 +269,8 @@ def _processar_rows_acompanhamento(rows):
     cache_val = st.session_state.get("valor_proposta_local_cache", {})
     cache_com = st.session_state.get("comissao_local_cache", {})
     cache_cid = st.session_state.get("cidade_local_cache", {})
-    cache_cmd = st.session_state.get("comodato_local_cache", {})
     for row in (rows or []):
-        obs_limpa, com_obs, val_obs, cid_obs, cmd_obs = _extrair_metadados_obs(row.get("observacoes", ""))
+        obs_limpa, com_obs, val_obs, cid_obs = _extrair_metadados_obs(row.get("observacoes", ""))
         row["observacoes"] = obs_limpa
 
         if row.get("vigencia") is None:
@@ -362,19 +290,6 @@ def _processar_rows_acompanhamento(rows):
         if not cid_db:
             cid_db = cid_obs or cache_cid.get(row["id"], "")
         row["cidade"] = cid_db
-
-        cmd_db = row.get("comodato_itens")
-        if isinstance(cmd_db, str) and cmd_db.strip():
-            try:
-                cmd_db = json.loads(cmd_db)
-            except Exception:
-                cmd_db = []
-        if not cmd_db:
-            cmd_db = cmd_obs or cache_cmd.get(row["id"], [])
-        total_kg, resumo_cmd, itens_norm = calcular_comodato_itens(cmd_db)
-        row["comodato_itens"] = itens_norm
-        row["volume_kg"] = total_kg
-        row["comodato_resumo"] = resumo_cmd
 
         dados[row["id"]] = row
     return dados
@@ -401,20 +316,12 @@ def carregar_acompanhamento_usuarios(usuarios_lista, tipo):
         except Exception:
             return {}
 
-def salvar_acompanhamento(id_reg, usuario, tipo, codigo_cliente, nome_cliente, status, ano, mes, observacoes="", vigencia="", valor_proposta="", comissao="", cidade="", comodato_itens=None):
+def salvar_acompanhamento(id_reg, usuario, tipo, codigo_cliente, nome_cliente, status, ano, mes, observacoes="", vigencia="", valor_proposta="", comissao="", cidade=""):
     data_mod = datetime.now().strftime("%d/%m/%Y %H:%M")
-    obs_limpa, _, _, _, _ = _extrair_metadados_obs(observacoes)
+    obs_limpa, _, _, _ = _extrair_metadados_obs(observacoes)
     com_clean = str(comissao or "").strip()
     val_clean = str(valor_proposta or "").strip()
     cid_clean = str(cidade or "").strip()
-    _, _, cmd_norm = calcular_comodato_itens(comodato_itens or [])
-    obs_com_meta = _anexar_metadados_obs(
-        obs_limpa,
-        comissao=com_clean,
-        valor_proposta=val_clean,
-        cidade=cid_clean,
-        comodato_itens=cmd_norm
-    )
 
     payload = {
         "id": id_reg,
@@ -425,7 +332,7 @@ def salvar_acompanhamento(id_reg, usuario, tipo, codigo_cliente, nome_cliente, s
         "status": status,
         "ano": int(ano),
         "mes": int(mes),
-        "observacoes": obs_com_meta,
+        "observacoes": obs_limpa,
         "vigencia": vigencia,
         "valor_proposta": val_clean,
         "comissao": com_clean,
@@ -442,49 +349,63 @@ def salvar_acompanhamento(id_reg, usuario, tipo, codigo_cliente, nome_cliente, s
             st.session_state["comissao_local_cache"].pop(id_reg, None)
         if "cidade_local_cache" in st.session_state:
             st.session_state["cidade_local_cache"].pop(id_reg, None)
-        if "comodato_local_cache" in st.session_state:
-            st.session_state["comodato_local_cache"].pop(id_reg, None)
         return True
     except Exception as e:
         err_str = str(e)
         if "42501" in err_str or "row-level security" in err_str.lower():
             st.error("❌ Permissão bloqueada no Supabase (RLS ativo). Execute no SQL Editor do Supabase: `ALTER TABLE acompanhamento DISABLE ROW LEVEL SECURITY;`")
             return False
+        # Tenta salvar sem 'cidade' caso a coluna ainda não exista, persistindo cidade nas observações do Supabase
         try:
             payload_sem_cid = {k: v for k, v in payload.items() if k != "cidade"}
+            payload_sem_cid["observacoes"] = _anexar_metadados_obs(obs_limpa, cidade=cid_clean)
             supabase.table("acompanhamento").upsert(payload_sem_cid).execute()
+            if "vigencia_local_cache" in st.session_state:
+                st.session_state["vigencia_local_cache"].pop(id_reg, None)
+            if "valor_proposta_local_cache" in st.session_state:
+                st.session_state["valor_proposta_local_cache"].pop(id_reg, None)
+            if "comissao_local_cache" in st.session_state:
+                st.session_state["comissao_local_cache"].pop(id_reg, None)
             st.session_state.setdefault("cidade_local_cache", {})[id_reg] = cid_clean
-            st.session_state.setdefault("comodato_local_cache", {})[id_reg] = cmd_norm
             return True
         except Exception:
             pass
+        # Tenta salvar sem 'comissao' e 'cidade'
         try:
             payload_sem_com = {k: v for k, v in payload.items() if k not in ["comissao", "cidade"]}
+            payload_sem_com["observacoes"] = _anexar_metadados_obs(obs_limpa, comissao=com_clean, cidade=cid_clean)
             supabase.table("acompanhamento").upsert(payload_sem_com).execute()
+            if "vigencia_local_cache" in st.session_state:
+                st.session_state["vigencia_local_cache"].pop(id_reg, None)
+            if "valor_proposta_local_cache" in st.session_state:
+                st.session_state["valor_proposta_local_cache"].pop(id_reg, None)
             st.session_state.setdefault("comissao_local_cache", {})[id_reg] = com_clean
             st.session_state.setdefault("cidade_local_cache", {})[id_reg] = cid_clean
-            st.session_state.setdefault("comodato_local_cache", {})[id_reg] = cmd_norm
             return True
         except Exception:
             pass
+        # Tenta salvar sem 'valor_proposta', 'comissao' e 'cidade'
         try:
             payload_sem_val = {k: v for k, v in payload.items() if k not in ["valor_proposta", "comissao", "cidade"]}
+            payload_sem_val["observacoes"] = _anexar_metadados_obs(obs_limpa, comissao=com_clean, valor_proposta=val_clean, cidade=cid_clean)
             supabase.table("acompanhamento").upsert(payload_sem_val).execute()
+            if "vigencia_local_cache" in st.session_state:
+                st.session_state["vigencia_local_cache"].pop(id_reg, None)
             st.session_state.setdefault("valor_proposta_local_cache", {})[id_reg] = val_clean
             st.session_state.setdefault("comissao_local_cache", {})[id_reg] = com_clean
             st.session_state.setdefault("cidade_local_cache", {})[id_reg] = cid_clean
-            st.session_state.setdefault("comodato_local_cache", {})[id_reg] = cmd_norm
             return True
         except Exception:
             pass
+        # Tenta salvar sem 'vigencia', 'valor_proposta', 'comissao' e 'cidade'
         try:
             payload_sem_extras = {k: v for k, v in payload.items() if k not in ["vigencia", "valor_proposta", "comissao", "cidade"]}
+            payload_sem_extras["observacoes"] = _anexar_metadados_obs(obs_limpa, comissao=com_clean, valor_proposta=val_clean, cidade=cid_clean)
             supabase.table("acompanhamento").upsert(payload_sem_extras).execute()
             st.session_state.setdefault("vigencia_local_cache", {})[id_reg] = vigencia
             st.session_state.setdefault("valor_proposta_local_cache", {})[id_reg] = val_clean
             st.session_state.setdefault("comissao_local_cache", {})[id_reg] = com_clean
             st.session_state.setdefault("cidade_local_cache", {})[id_reg] = cid_clean
-            st.session_state.setdefault("comodato_local_cache", {})[id_reg] = cmd_norm
             if str(vigencia).strip():
                 st.warning("⚠️ Registro salvo, mas falta a coluna 'vigencia' no Supabase. Execute no SQL Editor: `ALTER TABLE acompanhamento ADD COLUMN IF NOT EXISTS vigencia TEXT;`")
             return True
@@ -496,7 +417,6 @@ def salvar_acompanhamento(id_reg, usuario, tipo, codigo_cliente, nome_cliente, s
                 st.session_state.setdefault("valor_proposta_local_cache", {})[id_reg] = val_clean
                 st.session_state.setdefault("comissao_local_cache", {})[id_reg] = com_clean
                 st.session_state.setdefault("cidade_local_cache", {})[id_reg] = cid_clean
-                st.session_state.setdefault("comodato_local_cache", {})[id_reg] = cmd_norm
                 st.warning("⚠️ Registro salvo parcialmente. Adicione as colunas 'observacoes', 'nome_cliente', 'vigencia', 'valor_proposta', 'comissao' e 'cidade' no Supabase executando um ALTER TABLE.")
                 return True
             except Exception as e2:
@@ -544,6 +464,7 @@ def obter_ipca_acumulado_12m():
         "Pragma": "no-cache",
     }
 
+    # 1. Consulta direta em tempo real na página oficial do IBGE (Explica Inflação)
     try:
         url_ibge = "https://www.ibge.gov.br/explica/inflacao.php"
         resp = requests.get(url_ibge, headers=headers, timeout=6)
@@ -566,6 +487,7 @@ def obter_ipca_acumulado_12m():
     except Exception:
         pass
 
+    # 2. Redundância em tempo real: API oficial SIDRA/IBGE (Tabela 1737, Variável 2265 - Acumulado 12 meses)
     try:
         url_sidra = "https://servicodados.ibge.gov.br/api/v3/agregados/1737/periodos/-1/variaveis/2265?localidades=N1[1]"
         resp_sidra = requests.get(url_sidra, headers=headers, timeout=6)
@@ -588,6 +510,7 @@ def obter_ipca_acumulado_12m():
     except Exception:
         pass
 
+    # 3. Redundância em tempo real: API oficial Banco Central SGS (Série 13522 - IPCA Acumulado 12 meses)
     try:
         url_bcb = "https://api.bcb.gov.br/dados/serie/bcdata.sgs.13522/dados/ultimos/1?formato=json"
         resp_bcb = requests.get(url_bcb, headers=headers, timeout=6)
@@ -626,6 +549,7 @@ def ler_arquivo_excel_robusto(uploaded_file):
             html_text = bytes_data.decode('utf-8')
         except UnicodeDecodeError:
             html_text = bytes_data.decode('ISO-8859-1', errors='ignore')
+        import re
         table_match = re.search(r'<table[^>]*>(.*?)</table>', html_text, re.DOTALL | re.IGNORECASE)
         if not table_match:
             raise ValueError("Nenhuma tabela HTML encontrada.")
@@ -695,9 +619,9 @@ class RelatorioPDF(FPDF):
 
 # --- AUXILIARES E VISUAL ---
 DIRETORIO_ATUAL = os.path.dirname(os.path.abspath(__file__))
-LOGO_PATH = os.path.join(DIRETORIO_ATUAL, "logo.png")
-LOGO_APP_PATH = os.path.join(DIRETORIO_ATUAL, "logo_2.png")
-LOGO_APP_B64 = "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"
+LOGO_PATH = os.path.join(DIRETORIO_ATUAL, "logo.png")  # Mantido exclusivamente para exportação em PDF
+LOGO_APP_PATH = os.path.join(DIRETORIO_ATUAL, "logo_2.png")  # Novo logo exibido apenas nas telas do app
+LOGO_APP_B64 = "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"
 
 CUSTOM_CSS = """
 <style>
@@ -763,18 +687,17 @@ div[data-testid="stTabs"] > div[data-baseweb="tab-list"] {
   margin-bottom: 1.25rem !important;
   border-bottom: 2px solid #E2E8F0 !important;
   gap: 0.45rem !important;
-  flex-wrap: wrap !important;
 }
 
 div[data-testid="stTabs"] button[role="tab"] {
   font-family: 'Outfit', 'Plus Jakarta Sans', sans-serif !important;
-  font-size: 0.94rem !important;
+  font-size: 0.98rem !important;
   font-weight: 600 !important;
   color: #475569 !important;
   background-color: #F8FAFC !important;
   border: 1px solid #E2E8F0 !important;
   border-radius: 10px !important;
-  padding: 0.5rem 0.95rem !important;
+  padding: 0.55rem 1.05rem !important;
   transition: all 0.18s ease !important;
 }
 
@@ -973,6 +896,7 @@ div.stButton > button[kind="secondary"]:hover {
   transition: all 0.2s ease !important;
 }
 
+/* Cartões Inativos com o mesmo layout limpo dos cards de métrica */
 .element-container:has(.cg-kpi-marker) + .element-container div.stButton > button[kind="secondary"],
 [data-testid="stElementContainer"]:has(.cg-kpi-marker) + [data-testid="stElementContainer"] div.stButton > button[kind="secondary"] {
   background: #F8FAFC !important;
@@ -991,6 +915,7 @@ div.stButton > button[kind="secondary"]:hover {
   box-shadow: 0 4px 12px rgba(0, 85, 165, 0.12) !important;
 }
 
+/* Cartão Ativo (Filtro Selecionado) */
 .element-container:has(.cg-kpi-marker) + .element-container div.stButton > button[kind="primary"],
 [data-testid="stElementContainer"]:has(.cg-kpi-marker) + [data-testid="stElementContainer"] div.stButton > button[kind="primary"] {
   background: linear-gradient(135deg, #0055A5 0%, #003F7F 100%) !important;
@@ -1006,6 +931,7 @@ div.stButton > button[kind="secondary"]:hover {
   color: #FFFFFF !important;
 }
 
+/* Rótulo no topo (1ª linha) e Número em evidência embaixo (2ª linha), igual ao st.metric */
 .element-container:has(.cg-kpi-marker) + .element-container div.stButton > button p:first-child,
 [data-testid="stElementContainer"]:has(.cg-kpi-marker) + [data-testid="stElementContainer"] div.stButton > button p:first-child {
   font-family: 'Plus Jakarta Sans', sans-serif !important;
@@ -1183,7 +1109,6 @@ def cabecalho_pagina(titulo, subtitulo):
 def renderizar_kanban_interativo_html(tipo_acompanhamento, cards_por_mes, meses_nomes, id_editando, pending_target_id, lista_status=None, dict_cores=None):
     is_contrato = (tipo_acompanhamento == "contrato")
     is_prospect = (tipo_acompanhamento == "prospect")
-    is_volume_kg = tipo_acompanhamento in ("reativacao", "consumo_extra")
     lista_status = lista_status or []
     dict_cores = dict_cores or {}
     status_options_json = json.dumps(
@@ -1209,9 +1134,6 @@ def renderizar_kanban_interativo_html(tipo_acompanhamento, cards_por_mes, meses_
             val_prop_raw = str(item.get("valor_proposta", "") or "").strip()
             val_prop = html_lib.escape(val_prop_raw)
             comissao = str(item.get("comissao", "") or "").strip()
-            vol_kg_val = int(item.get("volume_kg", 0) or 0)
-            cmd_resumo = html_lib.escape(str(item.get("comodato_resumo", "") or "").strip())
-
             is_selected = "selected-card" if str(item["id"]) == str(id_editando) else ""
             nome_div = f'<div class="kb-card-name">{nome}</div>' if nome else ""
 
@@ -1223,11 +1145,7 @@ def renderizar_kanban_interativo_html(tipo_acompanhamento, cards_por_mes, meses_
                 partes_meta.append(f'<div class="kb-card-meta kb-card-vig">📅 {vig}</div>')
             elif is_prospect and cid_prospect:
                 partes_meta.append(f'<div class="kb-card-meta kb-card-vig">📍 {cid_prospect}</div>')
-            elif is_volume_kg:
-                vol_fmt = html_lib.escape(formatar_kg_brl(vol_kg_val))
-                detalhe_cmd = f" • {cmd_resumo}" if cmd_resumo else ""
-                partes_meta.append(f'<div class="kb-card-meta kb-card-vig">⚖️ {vol_fmt}{detalhe_cmd}</div>')
-            elif not is_contrato and not is_prospect and not is_volume_kg:
+            elif not is_contrato and not is_prospect:
                 if val_prop:
                     partes_meta.append(f'<div class="kb-card-meta kb-card-val-neutro">💰 {val_prop}</div>')
                 if comissao in ("20%", "10%"):
@@ -1280,17 +1198,16 @@ def renderizar_kanban_interativo_html(tipo_acompanhamento, cards_por_mes, meses_
         tem_usr = bool(str(item.get("usuario", "") or "").strip())
         tem_vig = is_contrato and bool(str(item.get("vigencia", "") or "").strip())
         tem_cid = is_prospect and bool(str(item.get("cidade", "") or "").strip())
-        tem_vol = is_volume_kg
-        tem_val = (not is_contrato and not is_prospect and not is_volume_kg) and bool(val_txt)
-        tem_com = (not is_contrato and not is_prospect and not is_volume_kg) and (com_txt in ("20%", "10%"))
+        tem_val = (not is_contrato and not is_prospect) and bool(val_txt)
+        tem_com = (not is_contrato and not is_prospect) and (com_txt in ("20%", "10%"))
         alt = 42
         if nome_txt:
             linhas_nome = max(1, (len(nome_txt) + 15) // 16)
             alt += 3 + (linhas_nome * 16)
         if tem_usr:
             alt += 5 + 23
-        if tem_vig or tem_cid or tem_vol:
-            alt += 5 + 25
+        if tem_vig or tem_cid:
+            alt += 5 + 23
         if tem_val:
             alt += 5 + 23
         if tem_com:
@@ -1802,55 +1719,6 @@ def renderizar_kanban_interativo_html(tipo_acompanhamento, cards_por_mes, meses_
     """
     components.html(html_board, height=altura_iframe, scrolling=False)
 
-# --- SELETOR INTERATIVO DE COMODATO X QUANTIDADE (REATIVAÇÃO & CONSUMO EXTRA) ---
-def renderizar_seletor_comodato_qtd(titulo_campo, state_key, default_itens=None, key_prefix="cmd"):
-    if state_key not in st.session_state:
-        _, _, norm_def = calcular_comodato_itens(default_itens or [])
-        st.session_state[state_key] = norm_def
-
-    itens_atuais = st.session_state[state_key]
-    modelos_selecionados = [it["modelo"] for it in itens_atuais]
-    labels_default = [MODELO_TO_LABEL[m] for m in modelos_selecionados if m in MODELO_TO_LABEL]
-
-    st.markdown(f"**{titulo_campo}**")
-    labels_escolhidas = st.multiselect(
-        "Selecione um ou mais cilindros / tanques:",
-        options=TANQUES_OPCOES_LABEL,
-        default=labels_default,
-        placeholder="Escolha os modelos (ex: B190 -> 190kgs, B500 -> 500kgs)...",
-        key=f"{key_prefix}_ms"
-    )
-
-    modelos_escolhidos = [LABEL_TO_MODELO[lbl] for lbl in labels_escolhidas if lbl in LABEL_TO_MODELO]
-    mapa_qtd_anterior = {it["modelo"]: int(it.get("qtd", 1)) for it in itens_atuais}
-
-    novos_itens = []
-    if modelos_escolhidos:
-        cols_q = st.columns(min(len(modelos_escolhidos), 4))
-        for idx_m, mod in enumerate(modelos_escolhidos):
-            peso_u = TANQUES_DICT[mod]
-            qtd_init = max(1, mapa_qtd_anterior.get(mod, 1))
-            with cols_q[idx_m % len(cols_q)]:
-                qtd_val = st.number_input(
-                    f"Qtd {mod} ({peso_u}kgs)",
-                    min_value=1,
-                    value=qtd_init,
-                    step=1,
-                    key=f"{key_prefix}_qtd_{mod}"
-                )
-            novos_itens.append({"modelo": mod, "qtd": int(qtd_val)})
-
-    total_kg, resumo_str, itens_norm = calcular_comodato_itens(novos_itens)
-    st.session_state[state_key] = itens_norm
-
-    if itens_norm:
-        detalhes_calc = " + ".join([f"{it['qtd']} × {TANQUES_DICT[it['modelo']]}kgs ({it['modelo']})" for it in itens_norm])
-        st.info(f"⚖️ **Volume Total Calculado:** **{formatar_kg_brl(total_kg)}** ({detalhes_calc})")
-    else:
-        st.caption("⚖️ Volume Total Calculado: **0 kgs** (selecione ao menos um cilindro ou tanque acima).")
-
-    return itens_norm, total_kg
-
 # --- HELPERS DE CONSOLIDAÇÃO DE CONTRATOS POR VIGÊNCIA E TRIMESTRE ---
 def normalizar_vigencia_label(vig_raw):
     txt = " ".join(str(vig_raw or "").split()).strip()
@@ -2164,101 +2032,6 @@ def renderizar_consolidado_prospects(dados, ano_selecionado, lista_status, dict_
     df_prospects = pd.DataFrame(linhas_tabela)
     st.dataframe(df_prospects, hide_index=True, use_container_width=True)
 
-# --- CONSOLIDAÇÃO MENSAL DE VOLUME (KGS) — REATIVAÇÃO E CONSUMO EXTRA ---
-def renderizar_consolidado_volume_kg(dados, ano_selecionado, tipo_acompanhamento, lista_status, dict_cores):
-    meses_cols = ["Jan", "Fev", "Mar", "Abr", "Mai", "Jun", "Jul", "Ago", "Set", "Out", "Nov", "Dez"]
-    titulo_painel = "Reativação de Clientes" if tipo_acompanhamento == "reativacao" else "Consumo Extra"
-    icone_painel = "🔄" if tipo_acompanhamento == "reativacao" else "⚡"
-
-    kg_por_status = {st_name: {m: 0 for m in range(1, 13)} for st_name in lista_status}
-    qtd_por_status = {st_name: {m: 0 for m in range(1, 13)} for st_name in lista_status}
-    kg_total_mes = {m: 0 for m in range(1, 13)}
-    qtd_total_mes = {m: 0 for m in range(1, 13)}
-    total_ano_regs = 0
-
-    for d in dados.values():
-        if not isinstance(d, dict):
-            continue
-        if int(d.get("ano", 0)) != ano_selecionado:
-            continue
-        st_atual = str(d.get("status", "")).strip()
-        if st_atual not in kg_por_status:
-            continue
-        try:
-            mes_num = int(d.get("mes", 0))
-        except (TypeError, ValueError):
-            continue
-        if not (1 <= mes_num <= 12):
-            continue
-
-        vol_kg = int(d.get("volume_kg", 0) or 0)
-        kg_por_status[st_atual][mes_num] += vol_kg
-        qtd_por_status[st_atual][mes_num] += 1
-        kg_total_mes[mes_num] += vol_kg
-        qtd_total_mes[mes_num] += 1
-        total_ano_regs += 1
-
-    st.divider()
-    st.markdown(f"### {icone_painel} Consolidado de Volume (KGs) — {titulo_painel} ({ano_selecionado})")
-
-    col_sub_v, col_filtro_mes_v = st.columns([3.3, 1.2])
-    with col_sub_v:
-        st.caption(f"Ano de referência: **{ano_selecionado}** • Filtre por mês para visualizar os indicadores superiores, mantendo a tabela mensal completa abaixo.")
-    with col_filtro_mes_v:
-        mes_filtro_v = st.selectbox(
-            "📅 Filtrar por Mês",
-            ["Todos (Ano)"] + meses_cols,
-            key=f"filtro_mes_consolidado_{tipo_acompanhamento}_{ano_selecionado}"
-        )
-
-    status_cancel_ref = "Cancelamento" if tipo_acompanhamento == "reativacao" else "Declinado"
-
-    if mes_filtro_v == "Todos (Ano)":
-        periodo_lbl = f"Ano {ano_selecionado}"
-        kg_pago = sum(kg_por_status.get("Pago", {}).values())
-        kg_ci = sum(kg_por_status.get("C.I. Lançada", {}).values())
-        kg_cancel = sum(kg_por_status.get(status_cancel_ref, {}).values())
-        kg_ativo = sum(kg_total_mes.values()) - kg_cancel
-        qtd_ativo = total_ano_regs - sum(qtd_por_status.get(status_cancel_ref, {}).values())
-    else:
-        m_idx_v = meses_cols.index(mes_filtro_v) + 1
-        periodo_lbl = f"{mes_filtro_v}/{ano_selecionado}"
-        kg_pago = kg_por_status.get("Pago", {}).get(m_idx_v, 0)
-        kg_ci = kg_por_status.get("C.I. Lançada", {}).get(m_idx_v, 0)
-        kg_cancel = kg_por_status.get(status_cancel_ref, {}).get(m_idx_v, 0)
-        kg_ativo = kg_total_mes[m_idx_v] - kg_cancel
-        qtd_ativo = qtd_total_mes[m_idx_v] - qtd_por_status.get(status_cancel_ref, {}).get(m_idx_v, 0)
-
-    c_k1, c_k2, c_k3, c_k4 = st.columns(4)
-    c_k1.metric(f"⚖️ Volume Ativo ({periodo_lbl})", f"{formatar_kg_brl(kg_ativo)} ({qtd_ativo})")
-    c_k2.metric(f"🔷 C.I. Lançada ({periodo_lbl})", formatar_kg_brl(kg_ci))
-    c_k3.metric(f"🟢 Pago ({periodo_lbl})", formatar_kg_brl(kg_pago))
-    c_k4.metric(f"🔴 {status_cancel_ref} ({periodo_lbl})", formatar_kg_brl(kg_cancel))
-
-    if total_ano_regs == 0:
-        st.info(f"Nenhum registro de {titulo_painel} encontrado para o ano de {ano_selecionado}.")
-        return
-
-    linhas_tabela = []
-    for st_name in lista_status:
-        cor = dict_cores.get(st_name, "⚪")
-        linha = {"Status": f"{cor} {st_name}"}
-        soma_kg_st = 0
-        for idx_m, mes_nome in enumerate(meses_cols):
-            v_m = kg_por_status[st_name][idx_m + 1]
-            linha[mes_nome] = formatar_kg_brl(v_m)
-            soma_kg_st += v_m
-        linha["Total (KGs)"] = formatar_kg_brl(soma_kg_st)
-        linhas_tabela.append(linha)
-
-    linha_total = {"Status": "Total Geral"}
-    for idx_m, mes_nome in enumerate(meses_cols):
-        linha_total[mes_nome] = formatar_kg_brl(kg_total_mes[idx_m + 1])
-    linha_total["Total (KGs)"] = formatar_kg_brl(sum(kg_total_mes.values()))
-    linhas_tabela.append(linha_total)
-
-    st.dataframe(pd.DataFrame(linhas_tabela), hide_index=True, use_container_width=True)
-
 # --- CONSOLIDAÇÃO POR USUÁRIO PADRÃO (EXCLUSIVO SUPERVISOR) ---
 def renderizar_resumo_supervisor_usuarios(dados, ano_selecionado, tipo_acompanhamento, lista_status, dict_cores, usuarios_exibidos):
     if not usuarios_exibidos:
@@ -2296,22 +2069,13 @@ def renderizar_resumo_supervisor_usuarios(dados, ano_selecionado, tipo_acompanha
             linha["Propostas (Total)"] = formatar_moeda_brl(val_prop_tot)
             linha["Propostas Executadas"] = formatar_moeda_brl(val_prop_exec)
             linha["Comissões Executadas"] = formatar_moeda_brl(val_com_tot)
-        elif tipo_acompanhamento in ("reativacao", "consumo_extra"):
-            vol_tot = sum(int(r.get("volume_kg", 0) or 0) for r in regs_u)
-            vol_pago = sum(
-                int(r.get("volume_kg", 0) or 0)
-                for r in regs_u
-                if str(r.get("status", "")).strip() == "Pago"
-            )
-            linha["Volume Total (KGs)"] = formatar_kg_brl(vol_tot)
-            linha["Volume Pago (KGs)"] = formatar_kg_brl(vol_pago)
 
         linhas.append(linha)
 
     if linhas:
         st.dataframe(pd.DataFrame(linhas), hide_index=True, use_container_width=True)
 
-# --- GERENCIADOR DO PAINEL KANBAN (CONTRATOS, VENDAS, PROSPECTS, REATIVAÇÃO E CONSUMO EXTRA) ---
+# --- GERENCIADOR DO PAINEL KANBAN (CONTRATOS, VENDAS E PROSPECTS) COM ESTILO VISUAL ---
 def renderizar_painel_acompanhamento(tipo_acompanhamento, lista_status, dict_cores):
     usuario = st.session_state.usuario_atual
     is_supervisor = bool(st.session_state.get("e_supervisor", False))
@@ -2331,7 +2095,6 @@ def renderizar_painel_acompanhamento(tipo_acompanhamento, lista_status, dict_cor
     anos_lista = [2024, 2025, 2026, 2027, 2028, 2029, 2030]
     is_contrato = (tipo_acompanhamento == "contrato")
     is_prospect = (tipo_acompanhamento == "prospect")
-    is_volume_kg = tipo_acompanhamento in ("reativacao", "consumo_extra")
 
     key_edit_id = f"edit_id_{tipo_acompanhamento}"
     key_pending_id = f"pending_select_id_{tipo_acompanhamento}"
@@ -2396,8 +2159,7 @@ def renderizar_painel_acompanhamento(tipo_acompanhamento, lista_status, dict_cor
                             reg_atual.get("vigencia", ""),
                             reg_atual.get("valor_proposta", ""),
                             reg_atual.get("comissao", ""),
-                            reg_atual.get("cidade", ""),
-                            reg_atual.get("comodato_itens", [])
+                            reg_atual.get("cidade", "")
                         )
                         if ok_move:
                             if st.session_state[key_edit_id] == target_id:
@@ -2421,8 +2183,7 @@ def renderizar_painel_acompanhamento(tipo_acompanhamento, lista_status, dict_cor
                             reg_atual.get("vigencia", ""),
                             reg_atual.get("valor_proposta", ""),
                             reg_atual.get("comissao", ""),
-                            reg_atual.get("cidade", ""),
-                            reg_atual.get("comodato_itens", [])
+                            reg_atual.get("cidade", "")
                         )
                         if ok_status:
                             if st.session_state[key_edit_id] == target_id:
@@ -2448,13 +2209,11 @@ def renderizar_painel_acompanhamento(tipo_acompanhamento, lista_status, dict_cor
                         val_vig = st.session_state.get(f"ed_vig_{tipo_acompanhamento}_{curr_edit}", d_curr.get("vigencia", "") or "")
                         val_prop = st.session_state.get(f"ed_val_prop_{tipo_acompanhamento}_{curr_edit}", d_curr.get("valor_proposta", "") or "")
                         val_com = st.session_state.get(f"ed_comissao_{tipo_acompanhamento}_{curr_edit}", d_curr.get("comissao", "") or "") or ""
-                        val_cmd = st.session_state.get(f"ed_cmd_state_{tipo_acompanhamento}_{curr_edit}", d_curr.get("comodato_itens", []))
 
                         vig_alterada = is_contrato and (str(val_vig).strip() != str(d_curr.get("vigencia", "") or "").strip())
                         cid_alterada = is_prospect and (str(val_cid).strip() != str(d_curr.get("cidade", "") or "").strip())
-                        prop_alterada = (not is_contrato and not is_prospect and not is_volume_kg) and (str(val_prop).strip() != str(d_curr.get("valor_proposta", "") or "").strip())
-                        com_alterada = (not is_contrato and not is_prospect and not is_volume_kg) and (str(val_com).strip() != str(d_curr.get("comissao", "") or "").strip())
-                        cmd_alterada = is_volume_kg and (val_cmd != d_curr.get("comodato_itens", []))
+                        prop_alterada = (not is_contrato and not is_prospect) and (str(val_prop).strip() != str(d_curr.get("valor_proposta", "") or "").strip())
+                        com_alterada = (not is_contrato and not is_prospect) and (str(val_com).strip() != str(d_curr.get("comissao", "") or "").strip())
 
                         houve_alteracao = (
                             str(val_cod).strip() != str(d_curr["codigo_cliente"]).strip()
@@ -2467,7 +2226,6 @@ def renderizar_painel_acompanhamento(tipo_acompanhamento, lista_status, dict_cor
                             or cid_alterada
                             or prop_alterada
                             or com_alterada
-                            or cmd_alterada
                         )
 
                         if houve_alteracao:
@@ -2543,9 +2301,8 @@ def renderizar_painel_acompanhamento(tipo_acompanhamento, lista_status, dict_cor
                     ed_ms_cur = st.session_state.get(f"ed_ms_{tipo_acompanhamento}_{id_editando}", meses_nomes[idx_ms_cur])
                     ed_obs_cur = st.session_state.get(f"ed_obs_{tipo_acompanhamento}_{id_editando}", d_edit.get("observacoes", ""))
                     ed_vig_cur = st.session_state.get(f"ed_vig_{tipo_acompanhamento}_{id_editando}", d_edit.get("vigencia", "") or "") if is_contrato else ""
-                    ed_val_cur = formatar_valor_proposta(st.session_state.get(f"ed_val_prop_{tipo_acompanhamento}_{id_editando}", d_edit.get("valor_proposta", "") or "")) if (not is_contrato and not is_prospect and not is_volume_kg) else ""
-                    ed_com_cur = (st.session_state.get(f"ed_comissao_{tipo_acompanhamento}_{id_editando}", d_edit.get("comissao", "") or "") or "") if (not is_contrato and not is_prospect and not is_volume_kg) else ""
-                    ed_cmd_cur = st.session_state.get(f"ed_cmd_state_{tipo_acompanhamento}_{id_editando}", d_edit.get("comodato_itens", [])) if is_volume_kg else []
+                    ed_val_cur = formatar_valor_proposta(st.session_state.get(f"ed_val_prop_{tipo_acompanhamento}_{id_editando}", d_edit.get("valor_proposta", "") or "")) if (not is_contrato and not is_prospect) else ""
+                    ed_com_cur = (st.session_state.get(f"ed_comissao_{tipo_acompanhamento}_{id_editando}", d_edit.get("comissao", "") or "") or "") if (not is_contrato and not is_prospect) else ""
 
                     if salvar_acompanhamento(
                         id_editando,
@@ -2560,15 +2317,14 @@ def renderizar_painel_acompanhamento(tipo_acompanhamento, lista_status, dict_cor
                         str(ed_vig_cur).strip(),
                         ed_val_cur,
                         str(ed_com_cur).strip(),
-                        str(ed_cid_cur).strip(),
-                        ed_cmd_cur
+                        str(ed_cid_cur).strip()
                     ):
                         st.session_state[key_edit_id] = pending_id
                         st.session_state[key_pending_id] = None
                         st.rerun()
 
                 if col_av2.button("🗑️ Descartar e Trocar", use_container_width=True, key=f"av_desc_{tipo_acompanhamento}"):
-                    for k_pfx in ["ed_cod", "ed_nom", "ed_cid", "ed_st", "ed_ano", "ed_ms", "ed_vig", "ed_val_prop", "ed_comissao", "ed_obs", "ed_cmd_state"]:
+                    for k_pfx in ["ed_cod", "ed_nom", "ed_cid", "ed_st", "ed_ano", "ed_ms", "ed_vig", "ed_val_prop", "ed_comissao", "ed_obs"]:
                         st.session_state.pop(f"{k_pfx}_{tipo_acompanhamento}_{id_editando}", None)
                     st.session_state[key_edit_id] = pending_id
                     st.session_state[key_pending_id] = None
@@ -2608,7 +2364,6 @@ def renderizar_painel_acompanhamento(tipo_acompanhamento, lista_status, dict_cor
                     ed_vig = ""
                     ed_val_prop = ""
                     ed_comissao = ""
-                    ed_cmd_itens = []
                 elif is_contrato:
                     c1, c2, c3 = st.columns([2, 3, 3])
                     with c1:
@@ -2628,32 +2383,6 @@ def renderizar_painel_acompanhamento(tipo_acompanhamento, lista_status, dict_cor
                     with c7:
                         ed_obs = st.text_input("Observações", value=d_edit.get('observacoes', ''), key=f"ed_obs_{tipo_acompanhamento}_{id_editando}")
                     ed_cid = ""
-                    ed_val_prop = ""
-                    ed_comissao = ""
-                    ed_cmd_itens = []
-                elif is_volume_kg:
-                    c1, c2, c3, c4, c5 = st.columns([1.6, 2.8, 2.4, 1.4, 1.8])
-                    with c1:
-                        ed_cod = st.text_input("Código", value=d_edit['codigo_cliente'], key=f"ed_cod_{tipo_acompanhamento}_{id_editando}")
-                    with c2:
-                        ed_nome = st.text_input("Nome do Cliente", value=d_edit.get('nome_cliente', ''), key=f"ed_nom_{tipo_acompanhamento}_{id_editando}")
-                    with c3:
-                        ed_status = st.selectbox("Status", lista_status, index=idx_st, key=f"ed_st_{tipo_acompanhamento}_{id_editando}")
-                    with c4:
-                        ed_ano = st.selectbox("Ano", anos_ed_opcoes, index=idx_ano_ed, key=f"ed_ano_{tipo_acompanhamento}_{id_editando}")
-                    with c5:
-                        ed_mes = st.selectbox("Mês", meses_nomes, index=idx_ms, key=f"ed_ms_{tipo_acompanhamento}_{id_editando}")
-
-                    label_cmd_ed = "Comodato × Quantidade" if tipo_acompanhamento == "reativacao" else "Comodato Adicionado × Quantidade"
-                    ed_cmd_itens, _ = renderizar_seletor_comodato_qtd(
-                        titulo_campo=label_cmd_ed,
-                        state_key=f"ed_cmd_state_{tipo_acompanhamento}_{id_editando}",
-                        default_itens=d_edit.get("comodato_itens", []),
-                        key_prefix=f"ed_cmd_{tipo_acompanhamento}_{id_editando}"
-                    )
-                    ed_obs = st.text_input("Observações", value=d_edit.get('observacoes', ''), key=f"ed_obs_{tipo_acompanhamento}_{id_editando}")
-                    ed_cid = ""
-                    ed_vig = ""
                     ed_val_prop = ""
                     ed_comissao = ""
                 else:
@@ -2680,12 +2409,11 @@ def renderizar_painel_acompanhamento(tipo_acompanhamento, lista_status, dict_cor
                     ed_obs = st.text_input("Observações", value=d_edit.get('observacoes', ''), key=f"ed_obs_{tipo_acompanhamento}_{id_editando}")
                     ed_cid = ""
                     ed_vig = ""
-                    ed_cmd_itens = []
                 
                 b1, b2, b3, _ = st.columns([2, 2, 2, 4])
                 if b1.button("💾 Salvar Alterações", type="primary", use_container_width=True, key=f"ed_salv_{tipo_acompanhamento}"):
-                    val_prop_salv = formatar_valor_proposta(ed_val_prop) if (not is_contrato and not is_prospect and not is_volume_kg) else ""
-                    com_salv = (ed_comissao or "").strip() if (not is_contrato and not is_prospect and not is_volume_kg) else ""
+                    val_prop_salv = formatar_valor_proposta(ed_val_prop) if (not is_contrato and not is_prospect) else ""
+                    com_salv = (ed_comissao or "").strip() if (not is_contrato and not is_prospect) else ""
                     if salvar_acompanhamento(
                         id_editando,
                         d_edit.get("usuario", usuario),
@@ -2699,16 +2427,13 @@ def renderizar_painel_acompanhamento(tipo_acompanhamento, lista_status, dict_cor
                         ed_vig.strip() if is_contrato else "",
                         val_prop_salv,
                         com_salv,
-                        ed_cid.strip() if is_prospect else "",
-                        ed_cmd_itens if is_volume_kg else []
+                        ed_cid.strip() if is_prospect else ""
                     ):
-                        for k_pfx in ["ed_cod", "ed_nom", "ed_cid", "ed_st", "ed_ano", "ed_ms", "ed_vig", "ed_val_prop", "ed_comissao", "ed_obs", "ed_cmd_state"]:
-                            st.session_state.pop(f"{k_pfx}_{tipo_acompanhamento}_{id_editando}", None)
                         st.session_state[key_edit_id] = None
                         st.session_state[key_pending_id] = None
                         st.rerun()
                 if b2.button("❌ Cancelar", use_container_width=True, key=f"ed_canc_{tipo_acompanhamento}"):
-                    for k_pfx in ["ed_cod", "ed_nom", "ed_cid", "ed_st", "ed_ano", "ed_ms", "ed_vig", "ed_val_prop", "ed_comissao", "ed_obs", "ed_cmd_state"]:
+                    for k_pfx in ["ed_cod", "ed_nom", "ed_cid", "ed_st", "ed_ano", "ed_ms", "ed_vig", "ed_val_prop", "ed_comissao", "ed_obs"]:
                         st.session_state.pop(f"{k_pfx}_{tipo_acompanhamento}_{id_editando}", None)
                     st.session_state[key_edit_id] = None
                     st.session_state[key_pending_id] = None
@@ -2716,8 +2441,6 @@ def renderizar_painel_acompanhamento(tipo_acompanhamento, lista_status, dict_cor
                 del_label = "🗑️ Excluir Prospect" if is_prospect else "🗑️ Excluir Cliente"
                 if b3.button(del_label, use_container_width=True, key=f"ed_del_{tipo_acompanhamento}"):
                     apagar_acompanhamento(id_editando)
-                    for k_pfx in ["ed_cod", "ed_nom", "ed_cid", "ed_st", "ed_ano", "ed_ms", "ed_vig", "ed_val_prop", "ed_comissao", "ed_obs", "ed_cmd_state"]:
-                        st.session_state.pop(f"{k_pfx}_{tipo_acompanhamento}_{id_editando}", None)
                     st.session_state[key_edit_id] = None
                     st.session_state[key_pending_id] = None
                     st.rerun()
@@ -2765,7 +2488,7 @@ def renderizar_painel_acompanhamento(tipo_acompanhamento, lista_status, dict_cor
                             st.warning("⚠️ Selecione um usuário padrão responsável.")
                         elif novo_cod.strip() and novo_nome.strip():
                             novo_id = str(uuid.uuid4())
-                            if salvar_acompanhamento(novo_id, usuario_destino_novo, tipo_acompanhamento, novo_cod.strip(), novo_nome.strip(), novo_st, int(novo_ano), meses_nomes.index(novo_ms) + 1, novo_obs.strip(), "", "", "", novo_cid.strip(), []):
+                            if salvar_acompanhamento(novo_id, usuario_destino_novo, tipo_acompanhamento, novo_cod.strip(), novo_nome.strip(), novo_st, int(novo_ano), meses_nomes.index(novo_ms) + 1, novo_obs.strip(), "", "", "", novo_cid.strip()):
                                 st.session_state[key_add_reset] += 1
                                 st.rerun()
                         else:
@@ -2787,40 +2510,7 @@ def renderizar_painel_acompanhamento(tipo_acompanhamento, lista_status, dict_cor
                             st.warning("⚠️ Selecione um usuário padrão responsável.")
                         elif novo_cod.strip() and novo_nome.strip():
                             novo_id = str(uuid.uuid4())
-                            if salvar_acompanhamento(novo_id, usuario_destino_novo, tipo_acompanhamento, novo_cod.strip(), novo_nome.strip(), novo_st, ano_selecionado, meses_nomes.index(novo_ms) + 1, novo_obs.strip(), novo_vig.strip(), "", "", "", []):
-                                st.session_state[key_add_reset] += 1
-                                st.rerun()
-                        else:
-                            st.warning("⚠️ Informe o código e o nome do cliente.")
-            elif is_volume_kg:
-                c_cod, c_nom, c_st, c_ano, c_mes = st.columns([1.6, 2.8, 2.4, 1.4, 1.8])
-                with c_cod: novo_cod = st.text_input("Código", key=f"n_cod_{tipo_acompanhamento}_{arc}")
-                with c_nom: novo_nome = st.text_input("Nome do Cliente", key=f"n_nom_{tipo_acompanhamento}_{arc}")
-                with c_st: novo_st = st.selectbox("Status", lista_status, key=f"n_st_{tipo_acompanhamento}_{arc}")
-                with c_ano:
-                    idx_ano_novo = anos_lista.index(ano_selecionado) if ano_selecionado in anos_lista else 2
-                    novo_ano = st.selectbox("Ano", anos_lista, index=idx_ano_novo, key=f"n_ano_{tipo_acompanhamento}_{arc}")
-                with c_mes: novo_ms = st.selectbox("Mês", meses_nomes, key=f"n_ms_{tipo_acompanhamento}_{arc}")
-
-                label_cmd_novo = "Comodato × Quantidade" if tipo_acompanhamento == "reativacao" else "Comodato Adicionado × Quantidade"
-                novo_cmd_itens, _ = renderizar_seletor_comodato_qtd(
-                    titulo_campo=label_cmd_novo,
-                    state_key=f"n_cmd_state_{tipo_acompanhamento}_{arc}",
-                    default_itens=[],
-                    key_prefix=f"n_cmd_{tipo_acompanhamento}_{arc}"
-                )
-
-                c_obs, c_btn = st.columns([8.5, 1.5])
-                with c_obs:
-                    novo_obs = st.text_input("Observações", placeholder="Detalhes ou anotações...", key=f"n_obs_{tipo_acompanhamento}_{arc}")
-                with c_btn:
-                    st.write(""); st.write("")
-                    if st.button("Adicionar", key=f"btn_add_{tipo_acompanhamento}_{arc}", type="primary", use_container_width=True):
-                        if not usuario_destino_novo:
-                            st.warning("⚠️ Selecione um usuário padrão responsável.")
-                        elif novo_cod.strip() and novo_nome.strip():
-                            novo_id = str(uuid.uuid4())
-                            if salvar_acompanhamento(novo_id, usuario_destino_novo, tipo_acompanhamento, novo_cod.strip(), novo_nome.strip(), novo_st, int(novo_ano), meses_nomes.index(novo_ms) + 1, novo_obs.strip(), "", "", "", "", novo_cmd_itens):
+                            if salvar_acompanhamento(novo_id, usuario_destino_novo, tipo_acompanhamento, novo_cod.strip(), novo_nome.strip(), novo_st, ano_selecionado, meses_nomes.index(novo_ms) + 1, novo_obs.strip(), novo_vig.strip(), "", "", ""):
                                 st.session_state[key_add_reset] += 1
                                 st.rerun()
                         else:
@@ -2845,7 +2535,7 @@ def renderizar_painel_acompanhamento(tipo_acompanhamento, lista_status, dict_cor
                             novo_id = str(uuid.uuid4())
                             val_prop_fmt = formatar_valor_proposta(novo_val_prop)
                             com_fmt = (novo_comissao or "").strip()
-                            if salvar_acompanhamento(novo_id, usuario_destino_novo, tipo_acompanhamento, novo_cod.strip(), novo_nome.strip(), novo_st, ano_selecionado, meses_nomes.index(novo_ms) + 1, novo_obs.strip(), "", val_prop_fmt, com_fmt, "", []):
+                            if salvar_acompanhamento(novo_id, usuario_destino_novo, tipo_acompanhamento, novo_cod.strip(), novo_nome.strip(), novo_st, ano_selecionado, meses_nomes.index(novo_ms) + 1, novo_obs.strip(), "", val_prop_fmt, com_fmt, ""):
                                 st.session_state[key_add_reset] += 1
                                 st.rerun()
                         else:
@@ -2874,9 +2564,7 @@ def renderizar_painel_acompanhamento(tipo_acompanhamento, lista_status, dict_cor
                     "cidade": d.get('cidade', '') or '',
                     "vigencia": d.get('vigencia', '') or '',
                     "valor_proposta": formatar_valor_proposta(d.get('valor_proposta', '') or ''),
-                    "comissao": str(d.get('comissao', '') or '').strip(),
-                    "volume_kg": int(d.get('volume_kg', 0) or 0),
-                    "comodato_resumo": str(d.get('comodato_resumo', '') or '').strip(),
+                    "comissao": str(d.get('comissao', '') or '').strip()
                 })
 
         for m in range(1, 13):
@@ -2902,8 +2590,6 @@ def renderizar_painel_acompanhamento(tipo_acompanhamento, lista_status, dict_cor
             renderizar_consolidado_contratos_vigencia(dados, ano_selecionado)
         elif is_prospect:
             renderizar_consolidado_prospects(dados, ano_selecionado, lista_status, dict_cores)
-        elif is_volume_kg:
-            renderizar_consolidado_volume_kg(dados, ano_selecionado, tipo_acompanhamento, lista_status, dict_cores)
         else:
             renderizar_consolidado_vendas_comissao(dados, ano_selecionado)
 
@@ -3028,8 +2714,6 @@ else:
         "📄 Status de Contratos",
         "💰 Status de Vendas",
         "🎯 Indicação de Prospects",
-        "🔄 Reativação de Clientes",
-        "⚡ Consumo Extra",
         "📓 Bloco de Notas Pessoal"
     ]
     if st.session_state.e_supervisor:
@@ -3044,8 +2728,6 @@ if st.session_state.e_admin:
     aba_contratos = None
     aba_vendas = None
     aba_prospects = None
-    aba_reativacao = None
-    aba_consumo_extra = None
     aba_notas = None
 else:
     aba_tratativa = abas_sistema[0]
@@ -3053,10 +2735,8 @@ else:
     aba_contratos = abas_sistema[2]
     aba_vendas = abas_sistema[3]
     aba_prospects = abas_sistema[4]
-    aba_reativacao = abas_sistema[5]
-    aba_consumo_extra = abas_sistema[6]
-    aba_notas = abas_sistema[7]
-    aba_admin = abas_sistema[8] if st.session_state.e_supervisor else None
+    aba_notas = abas_sistema[5]
+    aba_admin = abas_sistema[6] if st.session_state.e_supervisor else None
 
 if "nota_selecionada_id" not in st.session_state: st.session_state.nota_selecionada_id = None
 
@@ -3881,476 +3561,759 @@ Obs.: {observacoes}"""
 
                 st.subheader("7. Redução de Vigência")
                 red_vig = st.radio("Redução de vigência? *", ["Sim", "Não"], horizontal=True, index=None, key=f"ap_red_vig_{rcap}")
-                vig_de, vig_para, motivo_red = "", "", ""
+                motivo_red_vig = ""
                 if red_vig == "Sim":
-                    col_rv1, col_rv2 = st.columns(2)
-                    with col_rv1: vig_de = st.text_input("De (Vigência anterior):", key=f"ap_vig_de_{rcap}")
-                    with col_rv2: vig_para = st.text_input("Para (Nova vigência):", key=f"ap_vig_para_{rcap}")
-                    motivo_red = st.text_input("Motivo da redução:", key=f"ap_mot_red_{rcap}")
+                    motivo_red_vig = st.text_input("(Se sim, descreva o motivo):", key=f"ap_mot_red_{rcap}")
+
+                st.divider()
+                
+                st.subheader("8. Projeto Padrão")
+                col_proj1, col_proj2 = st.columns([3, 1])
+                with col_proj1:
+                    projeto_num_bloco7 = st.text_input("Projeto (Informe o número completo do projeto): *", key=f"ap_proj7_{rcap}")
+                with col_proj2:
+                    st.write(""); st.write("")
+                    is_cilindros = st.checkbox("Cilindros", key=f"ap_cil_{rcap}")
 
                 st.divider()
 
-                st.subheader("8. Outros Detalhes")
-                isencao_multa = st.radio("Isenção de multa contratual: *", ["Sim", "Não"], horizontal=True, index=None, key=f"ap_multa_{rcap}")
-                motivo_isencao = ""
-                if isencao_multa == "Sim":
-                    motivo_isencao = st.text_input("Motivo da isenção de multa:", key=f"ap_mot_multa_{rcap}")
-
-                obs_aprov = st.text_area("Obs.:", key=f"ap_obs_{rcap}")
-
-                st.divider()
-
-                if st.button("📝 Gerar Texto de Aprovação", type="primary"):
-                    if not contrato_adit:
-                        st.error("⚠️ Selecione se é Contrato ou Aditamento.")
-                    else:
-                        if qtd_entregas_ap == 1:
-                            texto_eq_ap = equipamentos_ap
-                        else:
-                            linhas_eq = [f"[Entrega {i}: {eq_dict_ap.get(i, '').strip()}]" for i in range(1, int(qtd_entregas_ap) + 1)]
-                            texto_eq_ap = " ".join(linhas_eq)
-
-                        txt_atualizar_email = f"{atualizar_email or ''}" + (f" - {novo_email_ap.strip()}" if atualizar_email == "Sim" and novo_email_ap.strip() else "")
-                        txt_redim = f"{redim or ''}"
-                        if redim == "Sim":
-                            txt_redim += f"\nComodato passou de: {comodato_de} para {comodato_para}\nInclusão de tanques? {inc_tanques or ''}\nNecessário lista de peças? {env_pecas or ''}"
+                if st.button("📝 Gerar Texto de Aprovação de Contrato", type="primary"):
+                    campos_faltantes = []
+                    if not motivo_reg.strip(): campos_faltantes.append("Motivo da regularização")
+                    if not contato_ap.strip(): campos_faltantes.append("Contato")
+                    if not telefone_ap.strip(): campos_faltantes.append("Telefone")
+                    if not email_ap.strip(): campos_faltantes.append("E-mail")
+                    
+                    if not atualizar_email: 
+                        campos_faltantes.append("Atualizar E-mail?")
+                    elif atualizar_email == "Sim" and not novo_email_ap.strip(): 
+                        campos_faltantes.append("Novo E-mail")
                         
-                        txt_csim = f"{implantacao_csim or ''}"
+                    if not contrato_adit: campos_faltantes.append("Contrato / Aditamento")
+                    if not vigencia_ap.strip(): campos_faltantes.append("Vigência")
+                    
+                    eq_ap_texto = ""
+                    if qtd_entregas_ap == 1:
+                        if not equipamentos_ap.strip(): campos_faltantes.append("Equipamentos")
+                        eq_ap_texto = equipamentos_ap.strip()
+                    else:
+                        eq_ap_linhas = []
+                        for i in range(1, int(qtd_entregas_ap) + 1):
+                            val_e = eq_dict_ap[i].strip()
+                            if not val_e:
+                                campos_faltantes.append(f"Equipamentos [Entrega {i}]")
+                            else:
+                                eq_ap_linhas.append(f"[Entrega {i}] {val_e}")
+                        eq_ap_texto = " ".join(eq_ap_linhas)
+
+                    if not especificidade_ap.strip(): campos_faltantes.append("Existe especificidade sobre a solicitação")
+                    if not redim: campos_faltantes.append("Redimensionamento")
+                    if not implantacao_csim: campos_faltantes.append("Implantação de conta sim")
+                    if not alt_cnpj: campos_faltantes.append("Alteração de CNPJ ou razão social?")
+                    if not mesmo_prop_opt: campos_faltantes.append("Se trata do mesmo proprietário")
+                    if not possui_titulos_aberto: campos_faltantes.append("Possui títulos em aberto?")
+                    if not is_cilindros and not projeto_num_bloco7.strip(): campos_faltantes.append("Projeto (Bloco 08)")
+                    if not red_vig: campos_faltantes.append("Redução de vigência?")
+
+                    if campos_faltantes:
+                        st.error("⚠️ Não foi possível gerar o texto. Preencha as seguintes informações obrigatórias:\n\n- " + "\n- ".join(campos_faltantes))
+                    else:
+                        def sim_nao_box(val):
+                            if val == "Sim": return "[ x ] sim [   ] não"
+                            elif val == "Não": return "[   ] sim [ x ] não"
+                            return "[   ] sim [   ] não"
+
+                        def sim_nao_parentheses(val):
+                            if val == "Sim": return "( X ) SIM (   ) NÃO"
+                            elif val == "Não": return "(   ) SIM ( X ) NÃO"
+                            return "(   ) SIM (   ) NÃO"
+
+                        linhas_texto = []
+                        proj_final = "N/A" if is_cilindros else projeto_num_bloco7.strip()
+                        neg_final = neg_tit_input.strip() if possui_titulos_aberto == "Sim" and neg_tit_input.strip() else "n/a"
+
+                        linhas_texto.append(f"Motivo da regularização: {motivo_reg.strip()}")
+                        linhas_texto.append("")
+                        
+                        linhas_texto.append(f"Contato: {contato_ap.strip()}")
+                        linhas_texto.append(f"Telefone: {telefone_ap.strip()}")
+                        linhas_texto.append(f"E-mail: {email_ap.strip()}")
+                        if atualizar_email == "Sim":
+                            linhas_texto.append(f"Atualizar E-mail? {sim_nao_box(atualizar_email)} - Novo E-mail: {novo_email_ap.strip()}")
+                        else:
+                            linhas_texto.append(f"Atualizar E-mail? {sim_nao_box(atualizar_email)}")
+                        linhas_texto.append("")
+                        
+                        linhas_texto.append(f"Contrato / Aditamento: {contrato_adit}")
+                        linhas_texto.append(f"Vigência: {vigencia_ap.strip()}")
+                        linhas_texto.append(f"Equipamentos: {eq_ap_texto}")
+                        linhas_texto.append(f"Existe especificidade sobre a solicitação: {especificidade_ap.strip()}")
+                        linhas_texto.append("")
+
+                        linhas_texto.append(f"Redimensionamento: {sim_nao_box(redim)}")
+                        if redim == "Sim":
+                            linhas_texto.append(f"Comodato passou de: {comodato_de.strip()}")
+                            linhas_texto.append(f"Para: {comodato_para.strip()}")
+                            linhas_texto.append(f"Inclusão de tanques? {sim_nao_box(inc_tanques)}")
+                            linhas_texto.append(f"Necessário lista de peças? {sim_nao_box(env_pecas)}")
+                        linhas_texto.append("")
+
+                        linhas_texto.append(f"Implantação de conta sim: {sim_nao_box(implantacao_csim)}")
                         if implantacao_csim == "Sim":
-                            txt_csim += f"\nFoi enviado lista de peças? {env_pecas_ficha or ''}\nFoi enviado ficha de clientes? {env_ficha_cliente or ''}\nTipo de portaria: {tp_portaria}\nContato do responsável (nº ap ou contato remota): {contato_resp_port}\nParticularidades do local: {part_local}\nContato atualizado do síndico: {contato_sindico}"
+                            linhas_texto.append(f"Foi enviado lista de peças? {sim_nao_box(env_pecas_ficha)}")
+                            linhas_texto.append(f"Foi enviado ficha de clientes? {sim_nao_box(env_ficha_cliente)}")
+                            linhas_texto.append(f"Tipo de portaria: {tp_portaria.strip()}")
+                            linhas_texto.append(f"Contato do responsável: {contato_resp_port.strip()}")
+                            linhas_texto.append(f"Particularidades do local: {part_local.strip()}")
+                            linhas_texto.append(f"Contato atualizado do síndico: {contato_sindico.strip()}")
+                        linhas_texto.append("")
 
-                        txt_negociacao = neg_tit_input if possui_titulos_aberto == "Sim" else "Não possui títulos em aberto"
-                        txt_red_vig = f"{red_vig or ''}"
-                        if red_vig == "Sim": txt_red_vig += f" | De: {vig_de} para {vig_para} | Motivo: {motivo_red}"
+                        linhas_texto.append(f"Alteração de CNPJ ou razão social? {sim_nao_box(alt_cnpj)}")
+                        linhas_texto.append(f"Se trata do mesmo proprietário: {sim_nao_parentheses(mesmo_prop_opt)}")
+                        linhas_texto.append(f"Possui títulos em aberto {sim_nao_box(possui_titulos_aberto)}")
+                        linhas_texto.append(f"Descreva a negociação realizada com o novo proprietário relacionado aos títulos em aberto: {neg_final}")
+                        linhas_texto.append("")
 
-                        txt_multa = f"{isencao_multa or ''}"
-                        if isencao_multa == "Sim": txt_multa += f" - {motivo_isencao}"
+                        linhas_texto.append(f"Projeto (Informe o número completo do projeto): {proj_final}")
+                        linhas_texto.append("")
 
-                        texto_aprov = f"""Motivo da regularização: {motivo_reg}
+                        linhas_texto.append(f"Redução de vigência? {sim_nao_box(red_vig)}")
+                        if red_vig == "Sim":
+                            linhas_texto.append(f"(Se sim, descreva o motivo): {motivo_red_vig.strip()}")
 
-Contato: {contato_ap}
-Telefone: {telefone_ap}
-E-mail: {email_ap}
-Atualizar E-mail? {txt_atualizar_email}
-
-Contrato / Aditamento: {contrato_adit}
-Vigência: {vigencia_ap}
-Equipamentos: {texto_eq_ap}
-Existe especificidade sobre a solicitação? {especificidade_ap}
-
-Redimensionamento: {txt_redim}
-
-Implantação de conta sim: {txt_csim}
-
-Alteração de CNPJ ou razão social? {alt_cnpj or ''}
-Se trata do mesmo proprietário: {mesmo_prop_opt or ''}
-Negociação realizada com o novo proprietário relacionado aos títulos em aberto: {txt_negociacao}
-Redução de vigência? {txt_red_vig}
-Isenção de multa contratual: {txt_multa}
-
-Obs.: {obs_aprov}"""
+                        texto_aprovacao = "\n".join(linhas_texto)
 
                         st.success("✅ Texto de Aprovação gerado com sucesso!")
-                        st.text_area("Texto Gerado:", value=texto_aprov, height=450, key=f"txt_area_aprov_{rcap}")
-                        botao_copiar_customizado(texto_aprov, "aprov_txt")
+                        st.text_area("Texto Gerado:", value=texto_aprovacao, height=500, key=f"txt_area_aprov_{rcap}")
+                        botao_copiar_customizado(texto_aprovacao, "aprovacao_txt")
 
             # -------------------------------------------------------------
             # 4. ANIVERSÁRIO DE CONTRATO
             # -------------------------------------------------------------
             elif menu_tratativa == "🎂 Aniversário de Contrato":
-                rc_aniv = st.session_state.reset_counter
-                cabecalho_pagina("Aniversário de Contrato & Reajuste", "Cálculo de reajuste contratual com atualização automática do IPCA (IBGE) e geração de protocolo.")
+                rca = st.session_state.reset_counter
+                cabecalho_pagina("Aniversário de Contrato", "Calculadora de reajuste por IPCA acumulado de 12M e geração de formulário.")
 
-                if st.button("🔄 Novo Cliente / Limpar Tela", key=f"btn_limp_aniv_{rc_aniv}"):
+                if st.button("🔄 Novo Cliente / Limpar Tela", key=f"btn_limp_aniv_{rca}"):
                     st.session_state.reset_counter += 1
                     st.rerun()
 
                 st.divider()
+                ipca_api, ipca_periodo = obter_ipca_acumulado_12m()
+                if ipca_api is not None:
+                    ipca_vigente = ipca_api
+                    st.success(f"📊 **IPCA Acumulado de 12 meses (Consulta em tempo real — {ipca_periodo}):** `{ipca_vigente:.2f}%`")
+                else:
+                    st.warning(
+                        "⚠️ **Erro ao consultar a inflação em tempo real.** "
+                        "Não foi possível obter o índice atualizado no site do IBGE no momento. "
+                        "Sugerimos informar o valor do **IPCA acumulado de 12 meses (%)** de forma manual abaixo:"
+                    )
+                    ipca_vigente = st.number_input(
+                        "IPCA acumulado de 12 meses (%) — Preenchimento Manual",
+                        min_value=0.0,
+                        value=0.0,
+                        step=0.01,
+                        format="%.2f",
+                        key=f"ipca_manual_{rca}"
+                    )
 
-                if "ipca_ibge_cache" not in st.session_state:
-                    val_inicial, ref_inicial = obter_ipca_acumulado_12m()
-                    st.session_state.ipca_ibge_cache = (val_inicial, ref_inicial)
-
-                ipca_val, ipca_ref = st.session_state.ipca_ibge_cache
-
-                col_ipca1, col_ipca2 = st.columns([3, 1])
-                with col_ipca1:
-                    if ipca_val is not None:
-                        st.info(f"📈 **IPCA Acumulado 12 Meses (IBGE):** **{ipca_val:.2f}%** *(Ref: {ipca_ref})*")
-                    else:
-                        st.warning("⚠️ Não foi possível obter o IPCA automaticamente no momento. Digite manualmente abaixo ou clique em atualizar.")
-                with col_ipca2:
-                    if st.button("🔄 Atualizar IPCA", key=f"btn_att_ipca_{rc_aniv}"):
-                        with st.spinner("Consultando IPCA em tempo real no site do IBGE..."):
-                            st.session_state.ipca_ibge_cache = obter_ipca_acumulado_12m()
-                        st.rerun()
-
-                st.subheader("1. Dados de Contato & Base Contratual")
-                col_a1, col_a2, col_a3 = st.columns(3)
-                with col_a1: contato_aniv = st.text_input("Contato *", key=f"aniv_cont_{rc_aniv}")
-                with col_a2: telefone_aniv = st.text_input("Telefone *", key=f"aniv_tel_{rc_aniv}")
-                with col_a3: email_aniv = st.text_input("E-mail *", key=f"aniv_email_{rc_aniv}")
-
-                col_a4, col_a5 = st.columns(2)
-                with col_a4: 
-                    atualizar_email_aniv = st.radio("Atualizar E-mail? *", ["Sim", "Não"], horizontal=True, index=None, key=f"aniv_atu_email_{rc_aniv}")
-                novo_email_aniv = ""
-                if atualizar_email_aniv == "Sim":
-                    novo_email_aniv = st.text_input("Novo E-mail *", key=f"aniv_novo_email_{rc_aniv}")
+                col_an1, col_an2 = st.columns(2)
+                with col_an1: preco_anterior_input = st.text_input("Preço Anterior (R$)", value="7,7400", key=f"preco_ant_{rca}")
+                with col_an2: clausula_contrato = st.radio("Cliente possui cláusula em contrato?", ["Sim", "Não"], horizontal=True, index=None, key=f"clausula_{rca}")
 
                 st.divider()
-
-                st.subheader("2. Cálculo de Preço & Reajuste")
-                col_p1, col_p2, col_p3 = st.columns(3)
-                with col_p1:
-                    preco_atual_str = st.text_input("Preço Atual (R$/kg) *", placeholder="Ex: 5,5000", key=f"aniv_preco_atual_{rc_aniv}")
-                with col_p2:
-                    ipca_default = float(ipca_val) if ipca_val is not None else 0.0
-                    ipca_input_num = st.number_input("Índice IPCA 12m (%)", value=ipca_default, step=0.01, format="%.2f", key=f"aniv_ipca_num_{rc_aniv}")
-                with col_p3:
-                    preco_atual_num = 0.0
-                    if preco_atual_str.strip():
-                        try:
-                            preco_atual_num = float(preco_atual_str.replace(",", ".").replace("R$", "").strip())
-                        except ValueError:
-                            preco_atual_num = 0.0
-                    
-                    preco_ipca_calc = preco_atual_num * (1 + (ipca_input_num / 100.0))
-                    st.metric("Preço Reajustado (IPCA)", f"R$ {preco_ipca_calc:.4f}".replace(".", ","))
-
-                tipo_reajuste = st.radio("Tipo de Reajuste Aplicado *", ["Reajuste Integral (IPCA)", "Reajuste Negociado"], horizontal=True, index=None, key=f"aniv_tp_reaj_{rc_aniv}")
-                
-                preco_negociado_str = ""
-                perc_negociado_calc = 0.0
-                if tipo_reajuste == "Reajuste Negociado":
-                    col_n1, col_n2 = st.columns(2)
-                    with col_n1:
-                        preco_negociado_str = st.text_input("Preço Negociado (R$/kg) *", placeholder="Ex: 5,7000", key=f"aniv_preco_neg_{rc_aniv}")
-                    with col_n2:
-                        if preco_atual_num > 0 and preco_negociado_str.strip():
-                            try:
-                                p_neg_num = float(preco_negociado_str.replace(",", ".").replace("R$", "").strip())
-                                perc_negociado_calc = ((p_neg_num / preco_atual_num) - 1) * 100.0
-                            except ValueError:
-                                perc_negociado_calc = 0.0
-                        st.metric("Percentual Efetivo Negociado", f"{perc_negociado_calc:.2f}%".replace(".", ","))
-
-                st.divider()
-
-                st.subheader("3. Informações Adicionais")
-                col_ad1, col_ad2 = st.columns(2)
-                with col_ad1:
-                    consumo_aniv = st.text_input("Consumo Médio (kg) *", key=f"aniv_cons_{rc_aniv}")
-                with col_ad2:
-                    equipamentos_aniv = st.text_input("Equipamentos em Comodato *", key=f"aniv_eq_{rc_aniv}")
-
-                obs_aniv = st.text_area("Observações / Justificativa *", key=f"aniv_obs_{rc_aniv}")
-
-                st.divider()
+                p_aniv_str = "0,0000"
+                try:
+                    val_limpo = preco_anterior_input.replace("R$", "").replace(" ", "").replace(".", "").replace(",", ".")
+                    p_ant = float(val_limpo)
+                    p_aniv = p_ant * (1 + (ipca_vigente / 100.0))
+                    p_aniv_str = f"{p_aniv:.4f}".replace(".", ",")
+                except ValueError:
+                    pass
 
                 if st.button("📝 Gerar Texto de Aniversário de Contrato", type="primary"):
-                    if not tipo_reajuste:
-                        st.error("⚠️ Selecione o Tipo de Reajuste Aplicado.")
-                    else:
-                        txt_atu_email_aniv = f"{atualizar_email_aniv or ''}" + (f" - {novo_email_aniv.strip()}" if atualizar_email_aniv == "Sim" and novo_email_aniv.strip() else "")
-                        
-                        p_atual_fmt = f"R$ {preco_atual_num:.4f}".replace(".", ",") if preco_atual_num > 0 else preco_atual_str
-                        p_ipca_fmt = f"R$ {preco_ipca_calc:.4f}".replace(".", ",")
-                        ipca_str_fmt = f"{ipca_input_num:.2f}%".replace(".", ",")
+                    if ipca_api is None and ipca_vigente <= 0.0:
+                        st.warning("⚠️ **Atenção:** A consulta automática falhou e o IPCA manual está em 0,00%. Informe o índice manualmente acima caso necessário.")
 
-                        if tipo_reajuste == "Reajuste Integral (IPCA)":
-                            bloco_reajuste = f"""Tipo de Reajuste: Reajuste Integral (IPCA)
-Preço Anterior: {p_atual_fmt}
-Índice IPCA (12 meses): {ipca_str_fmt}
-Novo Preço Aplicado: {p_ipca_fmt}"""
-                        else:
-                            p_neg_fmt = preco_negociado_str.strip()
-                            if not p_neg_fmt.startswith("R$"): p_neg_fmt = f"R$ {p_neg_fmt}"
-                            perc_neg_fmt = f"{perc_negociado_calc:.2f}%".replace(".", ",")
-                            bloco_reajuste = f"""Tipo de Reajuste: Reajuste Negociado
-Preço Anterior: {p_atual_fmt}
-Índice IPCA (12 meses): {ipca_str_fmt} (Preço Tabela IPCA: {p_ipca_fmt})
-Novo Preço Negociado: {p_neg_fmt} (Reajuste de {perc_neg_fmt})"""
+                    if clausula_contrato == "Não":
+                        st.warning("⚠️ **Atenção:** O cliente selecionado não possui cláusula de reajuste em contrato.")
 
-                        texto_aniv = f"""Contato: {contato_aniv}
-Telefone: {telefone_aniv}
-E-mail: {email_aniv}
-Atualizar E-mail? {txt_atu_email_aniv}
+                    clausula_txt = "\n\nCliente possui cláusula em contrato." if clausula_contrato == "Sim" else ""
+                    
+                    p_ant_fmt = preco_anterior_input.strip()
+                    if not p_ant_fmt.startswith("R$"):
+                        p_ant_fmt = f"R$ {p_ant_fmt}"
 
-Consumo Médio: {consumo_aniv} kg
-Equipamentos: {equipamentos_aniv}
+                    texto_aniversario = (
+                        f"Aumento de Aniversário de contrato, IPCA - {ipca_vigente:.2f}%.{clausula_txt}\n\n"
+                        f"Preço anterior: {p_ant_fmt}\n"
+                        f"Preço Aniversário: R$ {p_aniv_str}"
+                    )
 
-{bloco_reajuste}
+                    st.success("✅ Texto gerado com sucesso!")
+                    
+                    col_v1, col_v2 = st.columns([1, 2])
+                    with col_v1:
+                        st.text_input("Preço Novo para Abertura da CI:", value=f"R$ {p_aniv_str}", disabled=False, key=f"valor_novo_ci_{rca}")
+                    with col_v2:
+                        st.write(""); st.write("")
+                        botao_copiar_customizado(f"R$ {p_aniv_str}", "btn_copy_val_novo", label_btn="💵 Copiar Valor Novo")
 
-Obs.: {obs_aniv}"""
+                    st.text_area("Texto Gerado:", value=texto_aniversario, height=180, key=f"txt_area_aniv_{rca}")
+                    botao_copiar_customizado(texto_aniversario, "aniversario_txt")
 
-                        st.success("✅ Texto de Aniversário de Contrato gerado com sucesso!")
-                        st.text_area("Texto Gerado:", value=texto_aniv, height=380, key=f"txt_area_aniv_{rc_aniv}")
-                        botao_copiar_customizado(texto_aniv, "aniv_txt")
+                st.divider()
+                st.subheader("Tratativa com C.I.")
+                ci_input = st.text_input("Número da C.I. (9 ou 11 dígitos)", placeholder="Ex: 588358982 ou 588.358.982", key=f"ci_num_{rca}")
+
+                if st.button("📝 Gerar Texto Final com C.I.", type="primary"):
+                    if ipca_api is None and ipca_vigente <= 0.0:
+                        st.warning("⚠️ **Atenção:** A consulta automática falhou e o IPCA manual está em 0,00%. Informe o índice manualmente acima caso necessário.")
+
+                    clausula_txt = "\n\nCliente possui cláusula em contrato." if clausula_contrato == "Sim" else ""
+                    
+                    p_ant_fmt = preco_anterior_input.strip()
+                    if not p_ant_fmt.startswith("R$"):
+                        p_ant_fmt = f"R$ {p_ant_fmt}"
+
+                    ci_fmt = formatar_ci_num(ci_input)
+
+                    texto_ci = (
+                        f"Aumento de Aniversário de contrato, IPCA - {ipca_vigente:.2f}%.{clausula_txt}\n\n"
+                        f"Preço anterior: {p_ant_fmt}\n"
+                        f"Preço Aniversário: R$ {p_aniv_str}\n\n"
+                        f"CI.: {ci_fmt} - Preço Aniversário"
+                    )
+
+                    st.success("✅ Texto com C.I. gerado com sucesso!")
+                    st.text_area("Texto com C.I.:", value=texto_ci, height=220, key=f"txt_area_ci_{rca}")
+                    botao_copiar_customizado(texto_ci, "ci_txt")
 
             # -------------------------------------------------------------
             # 5. FICHA DE CLIENTE
             # -------------------------------------------------------------
             elif menu_tratativa == "🗂️ Ficha de Cliente":
-                rfc = st.session_state.reset_counter_fc
-                cabecalho_pagina("Ficha de Cliente", "Preenchimento de ficha cadastral e estruturação de condomínio / cliente.")
+                rcf = st.session_state.reset_counter_fc
+                cabecalho_pagina("Ficha de Cliente", "Preenchimento de condições contratuais e comerciais para ficha de cliente.")
 
-                if st.button("🔄 Nova Ficha / Limpar Tela", key=f"btn_limp_fc_{rfc}"):
+                if st.button("🔄 Novo Cliente / Limpar Tela", key=f"btn_limp_fc_{rcf}"):
                     st.session_state.reset_counter_fc += 1
                     st.rerun()
 
                 st.divider()
 
-                st.subheader("1. Identificação do Condomínio / Cliente")
-                fc_c1, fc_c2 = st.columns([3, 1.5])
-                with fc_c1: fc_condominio = st.text_input("Nome do Condomínio / Cliente:", key=f"fc_cond_{rfc}")
-                with fc_c2: fc_cod_cliente = st.text_input("Código do Cliente:", key=f"fc_cod_{rfc}")
+                motivo_fc = st.text_input("Motivo:", key=f"fc_motivo_{rcf}")
 
-                fc_c3, fc_c4, fc_c5 = st.columns(3)
-                with fc_c3: fc_sindico = st.text_input("Nome do Síndico / Responsável:", key=f"fc_sind_{rfc}")
-                with fc_c4: fc_tel_sindico = st.text_input("Telefone do Síndico:", key=f"fc_telsind_{rfc}")
-                with fc_c5: fc_email = st.text_input("E-mail:", key=f"fc_email_{rfc}")
+                col_fc_c1, col_fc_c2 = st.columns(2)
+                with col_fc_c1:
+                    contrato_ant_fc = st.text_input("Contrato / Aditamento Anterior:", key=f"fc_cont_ant_{rcf}")
+                with col_fc_c2:
+                    contrato_novo_fc = st.text_input("Contrato Novo:", key=f"fc_cont_novo_{rcf}")
 
-                st.divider()
-
-                st.subheader("2. Endereço Completo")
-                fc_e1, fc_e2, fc_e3 = st.columns([3, 1, 1.5])
-                with fc_e1: fc_endereco = st.text_input("Logradouro (Rua / Av.):", key=f"fc_end_{rfc}")
-                with fc_e2: fc_numero = st.text_input("Número:", key=f"fc_num_{rfc}")
-                with fc_e3: fc_cep = st.text_input("CEP:", key=f"fc_cep_{rfc}")
-
-                fc_e4, fc_e5, fc_e6 = st.columns([2, 2, 1])
-                with fc_e4: fc_bairro = st.text_input("Bairro:", key=f"fc_bairro_{rfc}")
-                with fc_e5: fc_cidade = st.text_input("Cidade:", key=f"fc_cidade_{rfc}")
-                with fc_e6: fc_estado = st.text_input("UF:", max_chars=2, key=f"fc_uf_{rfc}")
+                comodato_fc = st.text_input("Comodato:", key=f"fc_comodato_{rcf}")
 
                 st.divider()
 
-                st.subheader("3. Estrutura do Empreendimento")
-                fc_s1, fc_s2, fc_s3, fc_s4 = st.columns(4)
-                with fc_s1: fc_qtd_blocos = st.number_input("Qtd. de Blocos:", min_value=0, value=0, step=1, key=f"fc_blocos_{rfc}")
-                with fc_s2: fc_qtd_andares = st.number_input("Qtd. de Andares:", min_value=0, value=0, step=1, key=f"fc_andares_{rfc}")
-                with fc_s3: fc_qtd_aptos = st.number_input("Total de Apartamentos:", min_value=0, value=0, step=1, key=f"fc_aptos_{rfc}")
-                with fc_s4: fc_qtd_medidores = st.number_input("Qtd. de Medidores:", min_value=0, value=0, step=1, key=f"fc_med_{rfc}")
+                tipo_forn_fc = st.radio(
+                    "Tipo de Fornecimento:",
+                    ["Granel", "Cilindro", "Ambos"],
+                    horizontal=True,
+                    index=None,
+                    key=f"fc_tp_forn_{rcf}"
+                )
 
-                fc_s5, fc_s6 = st.columns(2)
-                with fc_s5: fc_tipo_portaria = st.selectbox("Tipo de Portaria:", ["Presencial 24h", "Remota / Virtual", "Horário Comercial", "Sem Portaria", "Outra"], key=f"fc_portaria_{rfc}")
-                with fc_s6: fc_administradora = st.text_input("Administradora (se houver):", key=f"fc_adm_{rfc}")
+                preco_granel_fc = ""
+                p13_fc, p20_fc, p45_fc = "", "", ""
+                consumo_granel_fc = ""
+                consumo_cil_fc = ""
 
-                fc_obs = st.text_area("Observações de Acesso / Particularidades:", key=f"fc_obs_{rfc}")
+                if tipo_forn_fc in ["Granel", "Ambos"]:
+                    st.markdown("**Dados Granel:**")
+                    col_fc_g1, col_fc_g2 = st.columns(2)
+                    with col_fc_g1:
+                        preco_granel_fc = st.text_input("Preço Granel (/kg):", key=f"fc_preco_granel_{rcf}")
+                    with col_fc_g2:
+                        consumo_granel_fc = st.text_input("Consumo Mensal Previsto (Granel):", key=f"fc_cons_granel_{rcf}")
+
+                if tipo_forn_fc in ["Cilindro", "Ambos"]:
+                    st.markdown("**Dados Cilindro:**")
+                    col_fc_p1, col_fc_p2, col_fc_p3 = st.columns(3)
+                    with col_fc_p1:
+                        p13_fc = st.text_input("Preço P13 (/und P13):", key=f"fc_p13_{rcf}")
+                    with col_fc_p2:
+                        p20_fc = st.text_input("Preço P20 (/und P20):", key=f"fc_p20_{rcf}")
+                    with col_fc_p3:
+                        p45_fc = st.text_input("Preço P45 (/und P45):", key=f"fc_p45_{rcf}")
+                    consumo_cil_fc = st.text_input("Consumo Mensal Previsto (Cilindro):", key=f"fc_cons_cil_{rcf}")
 
                 st.divider()
 
-                if st.button("📝 Gerar Ficha Cadastral", type="primary"):
-                    texto_ficha = f"""FICHA DE CLIENTE - CONSIGAZ
-========================================
-Condomínio / Cliente: {fc_condominio}
-Código do Cliente: {fc_cod_cliente}
-Síndico / Responsável: {fc_sindico}
-Telefone: {fc_tel_sindico}
-E-mail: {fc_email}
+                col_fc_v1, col_fc_v2 = st.columns(2)
+                with col_fc_v1:
+                    cond_pag_fc = st.text_input("Condição de Pagamento:", key=f"fc_cond_pag_{rcf}")
+                with col_fc_v2:
+                    vigencia_fc = st.text_input("Vigência:", key=f"fc_vigencia_{rcf}")
 
-ENDEREÇO
-Logradouro: {fc_endereco}, {fc_numero}
-Bairro: {fc_bairro} | Cidade/UF: {fc_cidade}/{fc_estado}
-CEP: {fc_cep}
+                obs_fc = st.text_area("Obs.:", key=f"fc_obs_{rcf}")
 
-ESTRUTURA
-Blocos: {fc_qtd_blocos} | Andares: {fc_qtd_andares} | Apartamentos: {fc_qtd_aptos}
-Medidores: {fc_qtd_medidores}
-Portaria: {fc_tipo_portaria}
-Administradora: {fc_administradora}
+                st.divider()
 
-Obs.: {fc_obs}"""
+                if st.button("📝 Gerar Texto da Ficha de Cliente", type="primary", key=f"btn_gerar_fc_{rcf}"):
+                    linhas_fc = []
+                    linhas_fc.append(f"CONTRATO / ADITAMENTO ANTERIOR: {contrato_ant_fc.strip()}".rstrip())
+                    linhas_fc.append(f"CONTRATO NOVO: {contrato_novo_fc.strip()}".rstrip())
+                    linhas_fc.append(f"COMODATO: {comodato_fc.strip()}".rstrip())
 
-                    st.success("✅ Ficha de Cliente gerada com sucesso!")
-                    st.text_area("Texto Gerado:", value=texto_ficha, height=380, key=f"txt_area_fc_{rfc}")
-                    botao_copiar_customizado(texto_ficha, "fc_txt")
+                    if tipo_forn_fc in ["Granel", "Ambos"]:
+                        p_g = preco_granel_fc.strip()
+                        if p_g:
+                            p_g_clean = re.sub(r'(?i)\s*/\s*kg\s*$', '', p_g).strip()
+                            linhas_fc.append(f"PREÇO GRANEL: {p_g_clean} /kg")
+                        else:
+                            linhas_fc.append("PREÇO GRANEL:")
+
+                    if tipo_forn_fc in ["Cilindro", "Ambos"]:
+                        partes_cil_fc = []
+                        if p13_fc.strip():
+                            p13_clean = re.sub(r'(?i)\s*/\s*und(\s*p13)?\s*$', '', p13_fc.strip()).strip()
+                            partes_cil_fc.append(f"{p13_clean} /und P13")
+                        if p20_fc.strip():
+                            p20_clean = re.sub(r'(?i)\s*/\s*und(\s*p20)?\s*$', '', p20_fc.strip()).strip()
+                            partes_cil_fc.append(f"{p20_clean} /und P20")
+                        if p45_fc.strip():
+                            p45_clean = re.sub(r'(?i)\s*/\s*und(\s*p45)?\s*$', '', p45_fc.strip()).strip()
+                            partes_cil_fc.append(f"{p45_clean} /und P45")
+                        linhas_fc.append(f"PREÇO CILINDRO: {' | '.join(partes_cil_fc)}".rstrip())
+
+                    if tipo_forn_fc in ["Granel", "Ambos"]:
+                        linhas_fc.append(f"CONSUMO MENSAL PREVISTO GRANEL: {consumo_granel_fc.strip()}".rstrip())
+
+                    if tipo_forn_fc in ["Cilindro", "Ambos"]:
+                        linhas_fc.append(f"CONSUMO MENSAL PREVISTO CILINDRO: {consumo_cil_fc.strip()}".rstrip())
+
+                    linhas_fc.append(f"CONDIÇÃO DE PAGAMENTO: {cond_pag_fc.strip()}".rstrip())
+                    linhas_fc.append(f"VIGÊNCIA: {vigencia_fc.strip()}".rstrip())
+                    linhas_fc.append("")
+                    linhas_fc.append(f"Motivo: {motivo_fc.strip()}".rstrip())
+
+                    if obs_fc.strip():
+                        linhas_fc.append("")
+                        linhas_fc.append(f"Obs.: {obs_fc.strip()}")
+
+                    texto_ficha_cliente = "\n".join(linhas_fc)
+
+                    st.success("✅ Texto da Ficha de Cliente gerado com sucesso!")
+                    st.text_area("Texto Gerado:", value=texto_ficha_cliente, height=320, key=f"txt_area_fc_{rcf}")
+                    botao_copiar_customizado(texto_ficha_cliente, "ficha_cliente_txt")
 
 
 # =====================================================================
-# ABA 2: AGENDA DE OCORRÊNCIAS (DASHBOARD INTERATIVO)
+# ABA 2: AGENDA DE OCORRÊNCIAS
 # =====================================================================
 if aba_agenda is not None:
     with aba_agenda:
-        cabecalho_pagina("Agenda de Ocorrências & SLA", "Importe o relatório de ocorrências (Excel) para acompanhar prazos, vencimentos e indicadores.")
+        COL_OCORRENCIA = "Número da ocorrência"
+        COL_CLIENTE = "Nome do cliente"
+        COL_ENDERECO = "Endereço de Entrega"
+        COL_ABERTURA = "Data/Hora de abertura"
+        COL_PRAZO = "Prazo de Atendimento"
+        COL_FECHAMENTO = "Data/Hora de fechamento"
+        COL_SUB_CLASSIF = "Subclassificação Ocorrência"
+        COL_PROPRIETARIO = "Proprietário da ocorrência"
 
-        arquivo_excel = st.file_uploader("📂 Carregar planilha de Ocorrências (.xls ou .xlsx)", type=["xls", "xlsx"], key="up_excel_agenda")
-        
-        if arquivo_excel is not None:
-            try:
-                df_lido = ler_arquivo_excel_robusto(arquivo_excel)
-                st.session_state.df_excel_agenda = df_lido
-            except Exception as e:
-                st.error(f"❌ Erro ao ler o arquivo: {e}")
+        def extrair_cidade(endereco):
+            if pd.isna(endereco):
+                return "-"
+            s = str(endereco).strip()
+            s_norm = s.replace(';', ',').replace('|', ',')
+            partes = [p.strip() for p in s_norm.split(',')]
+            if len(partes) >= 2:
+                cidade = partes[-2].strip()
+                if cidade.isdigit() and len(partes) >= 3:
+                    cidade = partes[-3].strip()
+                return cidade.title()
+            return s.title()
 
-        df_agenda = st.session_state.df_excel_agenda
+        def limpar_classificacao(texto):
+            if pd.isna(texto):
+                return "-"
+            texto_limpo = re.sub(r'\[.*?\]', '', str(texto)).strip()
+            return texto_limpo if texto_limpo else str(texto)
 
-        if df_agenda is not None and not df_agenda.empty:
-            df = df_agenda.copy()
-            df.columns = [str(c).strip() for c in df.columns]
-
-            col_data_lim = next((c for c in df.columns if "limite" in c.lower() or "vencimento" in c.lower() or "previs" in c.lower() or "data" in c.lower()), None)
-            col_status = next((c for c in df.columns if "status" in c.lower() or "situa" in c.lower()), None)
-            col_assunto = next((c for c in df.columns if "assunto" in c.lower() or "motivo" in c.lower() or "tipo" in c.lower()), None)
-            col_cliente = next((c for c in df.columns if "cliente" in c.lower() or "raz" in c.lower() or "nome" in c.lower()), None)
-            col_oc = next((c for c in df.columns if "oc" in c.lower() or "nº" in c.lower() or "numero" in c.lower() or "chamado" in c.lower()), None)
-
-            hoje = pd.Timestamp(datetime.now().date())
-
-            if col_data_lim:
-                df["_dt_limite"] = pd.to_datetime(df[col_data_lim], dayfirst=True, errors="coerce")
-                def classificar_prazo(dt):
-                    if pd.isna(dt):
-                        return "Sem Prazo"
-                    dt_d = pd.Timestamp(dt.date())
-                    if dt_d < hoje:
-                        return "Vencidas"
-                    elif dt_d == hoje:
-                        return "Vence Hoje"
-                    elif dt_d <= hoje + timedelta(days=3):
-                        return "Próximos 3 Dias"
-                    else:
-                        return "No Prazo"
-                df["_sla_status"] = df["_dt_limite"].apply(classificar_prazo)
-            else:
-                df["_sla_status"] = "No Prazo"
-
-            total_ocs = len(df)
-            qtd_vencidas = int((df["_sla_status"] == "Vencidas").sum())
-            qtd_hoje = int((df["_sla_status"] == "Vence Hoje").sum())
-            qtd_prox = int((df["_sla_status"] == "Próximos 3 Dias").sum())
-            qtd_no_prazo = int((df["_sla_status"] == "No Prazo").sum())
-
-            st.markdown('<div class="cg-kpi-marker"></div>', unsafe_allow_html=True)
-            k1, k2, k3, k4, k5 = st.columns(5)
+        def classificar_status_abertura(row, hoje_ref):
+            abertura = row['Abertura_DT']
             
-            filtro_ativo = st.session_state.filtro_dashboard_ativo
+            if pd.isna(abertura):
+                return "🟢 1ª Semana"
+                
+            abertura_dia = pd.Timestamp(abertura).normalize()
+            hoje = pd.Timestamp(hoje_ref).normalize()
+            dias_abertura = (hoje - abertura_dia).days
+            
+            if dias_abertura <= 7:
+                return "🟢 1ª Semana"
+            elif dias_abertura <= 14:
+                return "🟡 2ª Semana"
+            else:
+                return "🔴 3ª Semana"
 
-            with k1:
-                if st.button(f"📋 Total de OCs\n{total_ocs}", type="primary" if filtro_ativo == "Todas" else "secondary", key="kpi_todas"):
-                    st.session_state.filtro_dashboard_ativo = "Todas"
-                    st.rerun()
-            with k2:
-                if st.button(f"🔴 Vencidas\n{qtd_vencidas}", type="primary" if filtro_ativo == "Vencidas" else "secondary", key="kpi_vencidas"):
-                    st.session_state.filtro_dashboard_ativo = "Vencidas"
-                    st.rerun()
-            with k3:
-                if st.button(f"🟠 Vence Hoje\n{qtd_hoje}", type="primary" if filtro_ativo == "Vence Hoje" else "secondary", key="kpi_hoje"):
-                    st.session_state.filtro_dashboard_ativo = "Vence Hoje"
-                    st.rerun()
-            with k4:
-                if st.button(f"🟡 Próximos 3 Dias\n{qtd_prox}", type="primary" if filtro_ativo == "Próximos 3 Dias" else "secondary", key="kpi_prox"):
-                    st.session_state.filtro_dashboard_ativo = "Próximos 3 Dias"
-                    st.rerun()
-            with k5:
-                if st.button(f"🟢 No Prazo\n{qtd_no_prazo}", type="primary" if filtro_ativo == "No Prazo" else "secondary", key="kpi_noprazo"):
-                    st.session_state.filtro_dashboard_ativo = "No Prazo"
-                    st.rerun()
+        def classificar_status_geral(row, hoje_ref):
+            prazo = row['Prazo_DT']
+            if pd.isna(prazo):
+                return "Normal"
+            
+            prazo_dia = pd.Timestamp(prazo).normalize()
+            hoje = pd.Timestamp(hoje_ref).normalize()
+            
+            amanha = hoje + timedelta(days=1)
+            dias_para_sexta = (4 - hoje.weekday()) % 7
+            sexta_semana = hoje + timedelta(days=dias_para_sexta)
+            
+            if prazo_dia < hoje:
+                return "🔴 Vencido"
+            elif prazo_dia == hoje:
+                return "🔵 Vence Hoje"
+            elif prazo_dia == amanha:
+                return "🟠 Vence Amanhã"
+            elif prazo_dia <= sexta_semana:
+                return "🟡 Vence na Semana"
+            else:
+                return "🟢 No Prazo"
+
+        col_menu_agenda, col_conteudo_agenda = st.columns([1, 4])
+
+        with col_menu_agenda:
+            st.markdown("### 📌 Filtros")
+            arquivo_excel = st.file_uploader(
+                "📂 Importar Planilha Excel", 
+                type=["xlsx", "xls"],
+                key="uploader_agenda_excel_novo"
+            )
+            
+            st.divider()
+            
+            opcoes_visao = ["Todas Ocorrências", "Comodato Inativo", "Ocorrências por Cidade"]
+            if st.session_state.e_supervisor:
+                opcoes_visao.append("📊 Dashboard de Gestão (Gráficos)")
+                opcoes_visao.append("📈 Ocorrências por Classificação")
+
+            tipo_visao_agenda = st.radio(
+                "Visualização:",
+                opcoes_visao,
+                label_visibility="collapsed"
+            )
+
+            if "ultima_visao_agenda" not in st.session_state:
+                st.session_state.ultima_visao_agenda = tipo_visao_agenda
+            elif st.session_state.ultima_visao_agenda != tipo_visao_agenda:
+                st.session_state.ultima_visao_agenda = tipo_visao_agenda
+                st.session_state.filtro_dashboard_ativo = "Todas"
 
             st.divider()
+            st.markdown("### 🏷️ Legenda de Status")
+            if tipo_visao_agenda == "Comodato Inativo":
+                st.markdown("🟢 **1ª Semana**")
+                st.markdown("🟡 **2ª Semana**")
+                st.markdown("🔴 **3ª Semana**")
+            else:
+                st.markdown("🔴 **Vencido**")
+                st.markdown("🔵 **Vence Hoje**")
+                st.markdown("🟠 **Vence Amanhã**")
+                st.markdown("🟡 **Vence na Semana**")
+                st.markdown("🟢 **No Prazo**")
 
-            df_filtrado = df.copy()
-            if filtro_ativo != "Todas":
-                df_filtrado = df_filtrado[df_filtrado["_sla_status"] == filtro_ativo]
+        with col_conteudo_agenda:
+            cabecalho_pagina("Módulo de Pós-Vendas & Atendimento", "Agenda do Consultor • Gestão de Ocorrências por Prazos, SLAs e Geografia")
 
-            col_f_busca, col_f_assunto = st.columns([2.5, 2])
-            with col_f_busca:
-                busca_txt = st.text_input("🔎 Buscar por Cliente, OC ou palavra-chave:", placeholder="Digite para filtrar...", key="busca_agenda_txt")
-            with col_f_assunto:
-                if col_assunto:
-                    assuntos_unicos = ["Todos"] + sorted([str(x) for x in df[col_assunto].dropna().unique() if str(x).strip()])
-                    assunto_sel = st.selectbox("📂 Filtrar por Assunto / Motivo:", assuntos_unicos, key="filtro_assunto_agenda")
-                    if assunto_sel != "Todos":
-                        df_filtrado = df_filtrado[df_filtrado[col_assunto].astype(str) == assunto_sel]
+            if arquivo_excel is not None:
+                try:
+                    df = ler_arquivo_excel_robusto(arquivo_excel)
+                    df.columns = [str(c).strip() for c in df.columns]
+                    
+                    if COL_OCORRENCIA not in df.columns:
+                        for idx_r, row in df.iterrows():
+                            row_str = " ".join([str(val) for val in row.values if pd.notna(val)])
+                            if COL_OCORRENCIA in row_str:
+                                df.columns = [str(c).strip() for c in df.iloc[idx_r].values]
+                                df = df.iloc[idx_r+1:].reset_index(drop=True)
+                                break
 
-            if busca_txt.strip():
-                termo = busca_txt.strip().lower()
-                mask = df_filtrado.drop(columns=["_dt_limite", "_sla_status"], errors="ignore").apply(
-                    lambda row: any(termo in str(val).lower() for val in row), axis=1
-                )
-                df_filtrado = df_filtrado[mask]
+                    if COL_OCORRENCIA not in df.columns:
+                        st.error(f"❌ A coluna obrigatória '{COL_OCORRENCIA}' não foi encontrada no arquivo. Verifique se o relatório está correto.")
+                        st.stop()
 
-            if col_assunto and not df.empty:
-                contagem_assuntos = df[col_assunto].fillna("Não informado").astype(str).value_counts().reset_index()
-                contagem_assuntos.columns = ["Assunto", "Quantidade"]
-                contagem_assuntos = contagem_assuntos.head(10)
+                    df = df.dropna(subset=[COL_OCORRENCIA])
+                    
+                    if "Tratadas_Temp" not in st.session_state:
+                        st.session_state.Tratadas_Temp = set()
 
-                chart = alt.Chart(contagem_assuntos).mark_bar(color="#0055A5", cornerRadiusTopRight=6, cornerRadiusBottomRight=6).encode(
-                    x=alt.X("Quantidade:Q", title="Qtd. Ocorrências"),
-                    y=alt.Y("Assunto:N", sort="-x", title=""),
-                    tooltip=["Assunto", "Quantidade"]
-                ).properties(height=260, title="Top 10 Assuntos / Motivos na Carteira")
-                st.altair_chart(chart, use_container_width=True)
+                    df_pendentes = df[df[COL_FECHAMENTO].isna()].copy()
+                    df_pendentes[COL_OCORRENCIA] = pd.to_numeric(df_pendentes[COL_OCORRENCIA], errors='coerce')
+                    df_pendentes = df_pendentes.dropna(subset=[COL_OCORRENCIA])
+                    df_pendentes[COL_OCORRENCIA] = df_pendentes[COL_OCORRENCIA].astype(int)
+                    
+                    df_pendentes = df_pendentes[~df_pendentes[COL_OCORRENCIA].isin(st.session_state.Tratadas_Temp)]
+                    
+                    df_pendentes['Prazo_DT'] = pd.to_datetime(df_pendentes[COL_PRAZO], format="%d/%m/%Y %H:%M", errors='coerce')
+                    abertura_parsed = pd.to_datetime(df_pendentes[COL_ABERTURA], format="%d/%m/%Y %H:%M", errors='coerce')
+                    mask_na_abertura = abertura_parsed.isna() & df_pendentes[COL_ABERTURA].notna()
+                    if mask_na_abertura.any():
+                        abertura_parsed.loc[mask_na_abertura] = pd.to_datetime(
+                            df_pendentes.loc[mask_na_abertura, COL_ABERTURA], dayfirst=True, errors='coerce'
+                        )
+                    df_pendentes['Abertura_DT'] = abertura_parsed
+                    df_pendentes = df_pendentes.dropna(subset=['Prazo_DT'])
+                    
+                    df_pendentes['Cidade'] = df_pendentes[COL_ENDERECO].apply(extrair_cidade)
+                    df_pendentes['Classificação Limpa'] = df_pendentes[COL_SUB_CLASSIF].apply(limpar_classificacao)
+                    
+                    if st.session_state.e_supervisor:
+                        if COL_PROPRIETARIO in df_pendentes.columns:
+                            df_pendentes['Consultor'] = df_pendentes[COL_PROPRIETARIO].fillna("Não Atribuído").astype(str)
+                        elif 'Vendedor/Consultor' in df_pendentes.columns:
+                            df_pendentes['Consultor'] = df_pendentes['Vendedor/Consultor'].fillna("Não Atribuído").astype(str)
+                        else:
+                            df_pendentes['Consultor'] = "Geral"
+                    else:
+                        df_pendentes['Consultor'] = "Geral"
 
-            st.markdown(f"### 📋 Lista de Ocorrências ({filtro_ativo} — {len(df_filtrado)} registros)")
-            cols_exibir = [c for c in df_filtrado.columns if not c.startswith("_")]
-            df_show = df_filtrado[["_sla_status"] + cols_exibir].rename(columns={"_sla_status": "Situação SLA"})
-            st.dataframe(df_show, hide_index=True, use_container_width=True)
-        else:
-            st.info("⬆️ Carregue acima a planilha de ocorrências exportada do sistema para visualizar os indicadores e prazos.")
+                    hoje = datetime.now()
+                    dias_para_sexta = (4 - hoje.weekday()) % 7
+                    sexta_semana = hoje + timedelta(days=dias_para_sexta)
+                    sexta_semana = sexta_semana.replace(hour=23, minute=59, second=59)
+
+                    if tipo_visao_agenda == "Comodato Inativo":
+                        df_pendentes['Status Geral'] = df_pendentes.apply(lambda r: classificar_status_abertura(r, hoje), axis=1)
+                    else:
+                        df_pendentes['Status Geral'] = df_pendentes.apply(lambda r: classificar_status_geral(r, hoje), axis=1)
+
+                    df_pendentes = df_pendentes.sort_values(by='Prazo_DT', ascending=True)
+                    df_base_visao = df_pendentes.copy()
+
+                    if tipo_visao_agenda == "Comodato Inativo":
+                        df_base_visao = df_base_visao[df_base_visao['Classificação Limpa'].str.contains("Comodato Inativo", case=False, na=False)]
+                        st.subheader("⚠️ Relatório Específico: Comodato Inativo")
+                    elif tipo_visao_agenda == "Ocorrências por Cidade":
+                        st.subheader("🏙️ Ocorrências por Cidade")
+                        col_tabela_cidade, col_grafico_cidade = st.columns(2)
+                        with col_tabela_cidade:
+                            st.markdown("**Tabela Consolidada por Cidade**")
+                            df_mapa_agrup = df_base_visao.groupby('Cidade').size().reset_index(name='Total Ocorrências')
+                            st.dataframe(df_mapa_agrup.sort_values(by='Total Ocorrências', ascending=False), hide_index=True, use_container_width=True)
+                        with col_grafico_cidade:
+                            st.markdown("**Gráfico de OCs por Cidade**")
+                            chart = alt.Chart(df_mapa_agrup).mark_bar(color="#0055A5", cornerRadiusTopLeft=6, cornerRadiusTopRight=6).encode(
+                                x=alt.X('Cidade:N', sort='-y', title='Cidade'),
+                                y=alt.Y('Total Ocorrências:Q', title='Qtd Ocorrências'),
+                                tooltip=['Cidade', 'Total Ocorrências']
+                            ).properties(height=280)
+                            st.altair_chart(chart, use_container_width=True)
+                        st.stop()
+                    else:
+                        st.subheader("Agenda Geral de Visitas Pendentes")
+
+                    st.markdown("#### 🎯 Filtros Rápidos por Status e Prazos")
+                    total_visitas = len(df_base_visao)
+                    filtro_atual_agenda = st.session_state.filtro_dashboard_ativo
+                    
+                    if tipo_visao_agenda == "Comodato Inativo":
+                        vencidas_qt = len(df_base_visao[df_base_visao['Status Geral'] == '🔴 3ª Semana'])
+                        hoje_qt = len(df_base_visao[df_base_visao['Status Geral'] == '🟡 2ª Semana'])
+                        amanha_qt = len(df_base_visao[df_base_visao['Status Geral'] == '🟢 1ª Semana'])
+                        
+                        st.markdown('<div class="cg-kpi-marker"></div>', unsafe_allow_html=True)
+                        c1, c2, c3, c4 = st.columns(4)
+                        with c1:
+                            if st.button(
+                                f"📋 Total\n\n**{total_visitas}**",
+                                type="primary" if filtro_atual_agenda == "Todas" else "secondary",
+                                use_container_width=True,
+                                key="btn_kpi_ci_total"
+                            ):
+                                st.session_state.filtro_dashboard_ativo = "Todas"
+                                st.rerun()
+                        with c2:
+                            if st.button(
+                                f"🔴 3ª Semana\n\n**{vencidas_qt}**",
+                                type="primary" if filtro_atual_agenda == "🔴 3ª Semana" else "secondary",
+                                use_container_width=True,
+                                key="btn_kpi_ci_3sem"
+                            ):
+                                st.session_state.filtro_dashboard_ativo = "🔴 3ª Semana"
+                                st.rerun()
+                        with c3:
+                            if st.button(
+                                f"🟡 2ª Semana\n\n**{hoje_qt}**",
+                                type="primary" if filtro_atual_agenda == "🟡 2ª Semana" else "secondary",
+                                use_container_width=True,
+                                key="btn_kpi_ci_2sem"
+                            ):
+                                st.session_state.filtro_dashboard_ativo = "🟡 2ª Semana"
+                                st.rerun()
+                        with c4:
+                            if st.button(
+                                f"🟢 1ª Semana\n\n**{amanha_qt}**",
+                                type="primary" if filtro_atual_agenda == "🟢 1ª Semana" else "secondary",
+                                use_container_width=True,
+                                key="btn_kpi_ci_1sem"
+                            ):
+                                st.session_state.filtro_dashboard_ativo = "🟢 1ª Semana"
+                                st.rerun()
+                    else:
+                        vencidas_qt = len(df_base_visao[df_base_visao['Status Geral'] == '🔴 Vencido'])
+                        hoje_qt = len(df_base_visao[df_base_visao['Status Geral'] == '🔵 Vence Hoje'])
+                        amanha_qt = len(df_base_visao[df_base_visao['Status Geral'] == '🟠 Vence Amanhã'])
+                        semana_qt = len(df_base_visao[df_base_visao['Status Geral'] == '🟡 Vence na Semana'])
+                        cinco_dias_qt = len(df_base_visao[df_base_visao['Prazo_DT'] <= sexta_semana])
+
+                        st.markdown('<div class="cg-kpi-marker"></div>', unsafe_allow_html=True)
+                        c1, c2, c3, c4, c5 = st.columns(5)
+                        with c1:
+                            if st.button(
+                                f"📋 Total\n\n**{total_visitas}**",
+                                type="primary" if filtro_atual_agenda == "Todas" else "secondary",
+                                use_container_width=True,
+                                key="btn_kpi_ag_total"
+                            ):
+                                st.session_state.filtro_dashboard_ativo = "Todas"
+                                st.rerun()
+                        with c2:
+                            if st.button(
+                                f"🔴 Vencidas\n\n**{vencidas_qt}**",
+                                type="primary" if filtro_atual_agenda == "🔴 Vencido" else "secondary",
+                                use_container_width=True,
+                                key="btn_kpi_ag_vencidas"
+                            ):
+                                st.session_state.filtro_dashboard_ativo = "🔴 Vencido"
+                                st.rerun()
+                        with c3:
+                            if st.button(
+                                f"🔵 Vence Hoje\n\n**{hoje_qt}**",
+                                type="primary" if filtro_atual_agenda == "🔵 Vence Hoje" else "secondary",
+                                use_container_width=True,
+                                key="btn_kpi_ag_hoje"
+                            ):
+                                st.session_state.filtro_dashboard_ativo = "🔵 Vence Hoje"
+                                st.rerun()
+                        with c4:
+                            if st.button(
+                                f"🟠 Vence Amanhã\n\n**{amanha_qt}**",
+                                type="primary" if filtro_atual_agenda == "🟠 Vence Amanhã" else "secondary",
+                                use_container_width=True,
+                                key="btn_kpi_ag_amanha"
+                            ):
+                                st.session_state.filtro_dashboard_ativo = "🟠 Vence Amanhã"
+                                st.rerun()
+                        with c5:
+                            if st.button(
+                                f"🟡 Vence na Semana\n\n**{semana_qt}**",
+                                type="primary" if filtro_atual_agenda == "🟡 Vence na Semana" else "secondary",
+                                use_container_width=True,
+                                key="btn_kpi_ag_semana"
+                            ):
+                                st.session_state.filtro_dashboard_ativo = "🟡 Vence na Semana"
+                                st.rerun()
+
+                    st.caption(f"🔎 Filtro ativo no painel: **{st.session_state.filtro_dashboard_ativo}**")
+                    st.divider()
+
+                    if st.session_state.e_supervisor:
+                        col_fc1, col_fc2, col_fc3 = st.columns(3)
+                        lista_consultores = ["Todos"] + sorted(list(df_base_visao['Consultor'].unique()))
+                        lista_cidades_filtro = ["Todas"] + sorted(list(df_base_visao['Cidade'].unique()))
+                        lista_class_filtro = ["Todas"] + sorted(list(df_base_visao['Classificação Limpa'].unique()))
+
+                        with col_fc1: consultor_sel = st.selectbox("Consultor:", lista_consultores)
+                        with col_fc2: cidade_filtro_sel = st.selectbox("Cidade:", lista_cidades_filtro)
+                        with col_fc3: class_filtro_sel = st.selectbox("Classificação:", lista_class_filtro)
+                    else:
+                        col_fc1, col_fc2 = st.columns(2)
+                        lista_cidades_filtro = ["Todas"] + sorted(list(df_base_visao['Cidade'].unique()))
+                        lista_class_filtro = ["Todas"] + sorted(list(df_base_visao['Classificação Limpa'].unique()))
+
+                        with col_fc1: cidade_filtro_sel = st.selectbox("Filtrar por Cidade:", lista_cidades_filtro)
+                        with col_fc2: class_filtro_sel = st.selectbox("Filtrar por Classificação:", lista_class_filtro)
+
+                    df_filtrado = df_base_visao.copy()
+                    
+                    if st.session_state.filtro_dashboard_ativo != "Todas":
+                        df_filtrado = df_filtrado[df_filtrado['Status Geral'] == st.session_state.filtro_dashboard_ativo]
+
+                    if st.session_state.e_supervisor and consultor_sel != "Todos":
+                        df_filtrado = df_filtrado[df_filtrado['Consultor'] == consultor_sel]
+                    if cidade_filtro_sel != "Todas":
+                        df_filtrado = df_filtrado[df_filtrado['Cidade'] == cidade_filtro_sel]
+                    if class_filtro_sel != "Todas":
+                        df_filtrado = df_filtrado[df_filtrado['Classificação Limpa'] == class_filtro_sel]
+
+                    df_filtrado['Prazo'] = df_filtrado['Prazo_DT'].dt.strftime('%d/%m/%Y')
+
+                    if df_filtrado.empty:
+                        st.success("✅ Excelente! Não há nenhuma ocorrência pendente para os filtros selecionados.")
+                    else:
+                        if st.session_state.e_supervisor:
+                            df_exibicao = df_filtrado[[
+                                'Status Geral', COL_OCORRENCIA, COL_CLIENTE, 
+                                'Cidade', 'Classificação Limpa', 'Prazo', 'Consultor'
+                            ]].copy()
+                            df_exibicao.columns = ['Status', 'Nº OC', 'Cliente', 'Cidade', 'Classificação', 'Prazo', 'Consultor']
+                        else:
+                            df_exibicao = df_filtrado[[
+                                'Status Geral', COL_OCORRENCIA, COL_CLIENTE, 
+                                'Cidade', 'Classificação Limpa', 'Prazo'
+                            ]].copy()
+                            df_exibicao.columns = ['Status', 'Nº OC', 'Cliente', 'Cidade', 'Classificação', 'Prazo']
+
+                        df_exibicao['Nº OC'] = df_exibicao['Nº OC'].astype(str)
+                        st.dataframe(df_exibicao, hide_index=True, use_container_width=True)
+
+                except Exception as e:
+                    st.error(f"⚠️ Ocorreu um erro ao processar o arquivo. Certifique-se de que é o relatório correto. Erro técnico: {e}")
+            else:
+                st.info("👆 Por favor, faça o upload da planilha atualizada de ocorrências no menu lateral esquerdo para carregar o dashboard.")
 
 
 # =====================================================================
-# ABA 3: STATUS DE CONTRATOS (KANBAN)
+# ABA 3: STATUS DE CONTRATOS
 # =====================================================================
 if aba_contratos is not None:
     with aba_contratos:
-        cabecalho_pagina("Status de Contratos", "Acompanhamento mensal de contratos e aditamentos por cliente.")
-        
-        status_contratos = [
-            "Processo Iniciado",
-            "Assinatura Cliente",
-            "Pendência Comercial",
-            "Processo Enviado",
-            "Cancelamento"
-        ]
+        cabecalho_pagina("Status de Contratos", "Acompanhamento de clientes em processo de contrato.")
+        status_contratos = ["Elaboração de Contrato", "Aguardando Ass do Cliente", "Aguardando Ass do Gerente", "Processo Enviado"]
         cores_contratos = {
-            "Processo Iniciado": "🟣",
-            "Assinatura Cliente": "🟡",
-            "Pendência Comercial": "🟠",
-            "Processo Enviado": "🟢",
-            "Cancelamento": "🔴"
+            "Elaboração de Contrato": "🔴", 
+            "Aguardando Ass do Cliente": "🟠", 
+            "Aguardando Ass do Gerente": "🟡", 
+            "Processo Enviado": "🟢"
         }
         renderizar_painel_acompanhamento("contrato", status_contratos, cores_contratos)
 
 
 # =====================================================================
-# ABA 4: STATUS DE VENDAS (KANBAN)
+# ABA 4: STATUS DE VENDAS
 # =====================================================================
 if aba_vendas is not None:
     with aba_vendas:
-        cabecalho_pagina("Status de Vendas", "Acompanhamento mensal de propostas comerciais, aprovações e comissões.")
-        
-        status_vendas = [
-            "Negociação Iniciada",
-            "Proposta Enviada",
-            "Proposta Aprovada",
-            "Instalação / Serviço executado",
-            "Declinado"
-        ]
+        cabecalho_pagina("Status de Vendas", "Acompanhamento de clientes em negociação e venda.")
+        status_vendas = ["Negociação Criada", "Aguardando Ass Cliente", "Processo despachado", "OC Venda de peça externo aberta", "Instalação / Serviço executado"]
         cores_vendas = {
-            "Negociação Iniciada": "🟣",
-            "Proposta Enviada": "🟡",
-            "Proposta Aprovada": "🔵",
-            "Instalação / Serviço executado": "🟢",
-            "Declinado": "🔴"
+            "Negociação Criada": "🔴", 
+            "Aguardando Ass Cliente": "🟠", 
+            "Processo despachado": "🟡", 
+            "OC Venda de peça externo aberta": "🔵", 
+            "Instalação / Serviço executado": "🟢"
         }
         renderizar_painel_acompanhamento("venda", status_vendas, cores_vendas)
 
 
 # =====================================================================
-# ABA 5: INDICAÇÃO DE PROSPECTS (KANBAN)
+# ABA 5: INDICAÇÃO DE PROSPECTS
 # =====================================================================
 if aba_prospects is not None:
     with aba_prospects:
-        cabecalho_pagina("Indicação de Prospects", "Acompanhamento mensal de indicações de novos prospects e abastecimentos.")
-        
-        status_prospects = [
-            "Prospect Lançado",
-            "Abastecimento Realizado",
-            "Cliente Não Fechado"
-        ]
+        cabecalho_pagina("Indicação de Prospects", "Controle e acompanhamento de indicações de novos prospects.")
+        status_prospects = ["Prospect Lançado", "Abastecimento Realizado", "Cliente Não Fechado"]
         cores_prospects = {
             "Prospect Lançado": "🔵",
             "Abastecimento Realizado": "🟢",
@@ -4360,265 +4323,270 @@ if aba_prospects is not None:
 
 
 # =====================================================================
-# ABA 6: REATIVAÇÃO DE CLIENTES (KANBAN)
-# =====================================================================
-if aba_reativacao is not None:
-    with aba_reativacao:
-        cabecalho_pagina("Reativação de Clientes", "Acompanhamento mensal de reativação de clientes, etapas de abastecimento e volume em KGs.")
-        
-        status_reativacao = [
-            "Negociação Iniciada",
-            "1º Abastecimento",
-            "2º Abastecimento",
-            "3º Abastecimento",
-            "C.I. Lançada",
-            "Pago",
-            "Cancelamento"
-        ]
-        cores_reativacao = {
-            "Negociação Iniciada": "🟣",
-            "1º Abastecimento": "🟡",
-            "2º Abastecimento": "🟠",
-            "3º Abastecimento": "🔵",
-            "C.I. Lançada": "🔷",
-            "Pago": "🟢",
-            "Cancelamento": "🔴"
-        }
-        renderizar_painel_acompanhamento("reativacao", status_reativacao, cores_reativacao)
-
-
-# =====================================================================
-# ABA 7: CONSUMO EXTRA (KANBAN)
-# =====================================================================
-if aba_consumo_extra is not None:
-    with aba_consumo_extra:
-        cabecalho_pagina("Consumo Extra", "Acompanhamento mensal de incremento de consumo, comodato adicionado e volume em KGs.")
-        
-        status_consumo_extra = [
-            "Negociação Iniciada",
-            "Contrato Assinado",
-            "Instalado",
-            "Abastecido",
-            "C.I. Lançada",
-            "Pago",
-            "Declinado"
-        ]
-        cores_consumo_extra = {
-            "Negociação Iniciada": "🟣",
-            "Contrato Assinado": "🟡",
-            "Instalado": "🟠",
-            "Abastecido": "🔵",
-            "C.I. Lançada": "🔷",
-            "Pago": "🟢",
-            "Declinado": "🔴"
-        }
-        renderizar_painel_acompanhamento("consumo_extra", status_consumo_extra, cores_consumo_extra)
-
-
-# =====================================================================
-# ABA 8: BLOCO DE NOTAS PESSOAL
+# ABA 6: BLOCO DE NOTAS PESSOAL
 # =====================================================================
 if aba_notas is not None:
     with aba_notas:
-        cabecalho_pagina("Bloco de Notas Pessoal", "Anotações rápidas, lembretes de clientes e registros sincronizados na nuvem.")
-        
-        usuario_logado = st.session_state.usuario_atual
-        notas_usuario = carregar_banco_notas(usuario_logado)
+        col_menu_notas, col_conteudo_notas = st.columns([1, 4])
+        usuario_atual = st.session_state.usuario_atual
+        notas_usuario = carregar_banco_notas(usuario_atual)
 
-        col_lista_n, col_editor_n = st.columns([1.3, 3.2])
-
-        with col_lista_n:
-            st.markdown("### 📑 Minhas Notas")
-            if st.button("➕ Nova Nota", type="primary", use_container_width=True, key="btn_nova_nota"):
+        with col_menu_notas:
+            st.markdown("### 📓 Minhas Notas")
+            if st.button("➕ Nova Nota", type="primary", use_container_width=True):
                 st.session_state.nota_selecionada_id = None
                 st.rerun()
-
-            st.write("")
-            if notas_usuario:
-                notas_ordenadas = sorted(
-                    notas_usuario.items(),
-                    key=lambda x: x[1].get("data_modificacao", ""),
-                    reverse=True
-                )
-                for n_id, n_data in notas_ordenadas:
-                    titulo_n = n_data.get("titulo") or "Sem título"
-                    cliente_n = n_data.get("cliente") or ""
-                    label_btn = f"📝 {titulo_n}" + (f" ({cliente_n})" if cliente_n else "")
-                    is_sel_n = (st.session_state.nota_selecionada_id == n_id)
-                    if st.button(label_btn, type="primary" if is_sel_n else "secondary", use_container_width=True, key=f"sel_nota_{n_id}"):
+                
+            st.divider()
+            if not notas_usuario:
+                st.caption("Nenhuma nota cadastrada.")
+            else:
+                for n_id, n_data in notas_usuario.items():
+                    if st.button(n_data.get("titulo", "Sem Título"), key=f"btn_n_{n_id}", use_container_width=True):
                         st.session_state.nota_selecionada_id = n_id
                         st.rerun()
-            else:
-                st.info("Nenhuma nota salva ainda.")
 
-        with col_editor_n:
-            nota_sel_id = st.session_state.nota_selecionada_id
-            nota_atual = notas_usuario.get(nota_sel_id, {}) if nota_sel_id else {}
+        with col_conteudo_notas:
+            cabecalho_pagina("Bloco de Notas Pessoal", "Anotações vinculadas à sua conta e salvas na nuvem.")
+            id_atual = st.session_state.nota_selecionada_id
+            
+            t_val = notas_usuario[id_atual]["titulo"] if id_atual in notas_usuario else ""
+            c_val = notas_usuario[id_atual]["cliente"] if id_atual in notas_usuario else ""
+            txt_val = notas_usuario[id_atual]["texto"] if id_atual in notas_usuario else ""
 
-            st.markdown("### ✍️ Editor de Nota")
-            with st.container(border=True):
-                c_nt1, c_nt2 = st.columns([2, 1.5])
-                with c_nt1:
-                    titulo_input = st.text_input("Título da Nota *", value=nota_atual.get("titulo", ""), placeholder="Ex: Pendências Condomínio Solar", key=f"nt_tit_{nota_sel_id}")
-                with c_nt2:
-                    cliente_input = st.text_input("Cliente / Código (Opcional)", value=nota_atual.get("cliente", ""), placeholder="Ex: 123456 - Cond. Solar", key=f"nt_cli_{nota_sel_id}")
+            with st.form("form_nota"):
+                c1, c2 = st.columns(2)
+                with c1: tit = st.text_input("Título", value=t_val)
+                with c2: cli = st.text_input("Cliente", value=c_val)
+                txt = st.text_area("Anotação", value=txt_val, height=200)
+                
+                b1, b2, _ = st.columns([1.4, 1.2, 3.4])
+                with b1: btn_s = st.form_submit_button("💾 Salvar na Nuvem", type="primary")
+                with b2: btn_d = st.form_submit_button("🗑️ Apagar") if id_atual else False
 
-                texto_input = st.text_area("Conteúdo da Anotação *", value=nota_atual.get("texto", ""), height=320, placeholder="Escreva suas anotações aqui...", key=f"nt_txt_{nota_sel_id}")
-
-                if nota_atual.get("data_modificacao"):
-                    st.caption(f"🕒 Última modificação: {nota_atual['data_modificacao']}")
-
-                col_nb1, col_nb2, _ = st.columns([2, 2, 4])
-                with col_nb1:
-                    if st.button("💾 Salvar Nota", type="primary", use_container_width=True, key="btn_salvar_nota"):
-                        if not titulo_input.strip():
-                            st.warning("⚠️ Informe um título para a nota.")
-                        else:
-                            id_salvar = nota_sel_id if nota_sel_id else str(uuid.uuid4())
-                            if salvar_nota(id_salvar, usuario_logado, titulo_input.strip(), cliente_input.strip(), texto_input):
-                                st.session_state.nota_selecionada_id = id_salvar
-                                st.success("✅ Nota salva com sucesso!")
-                                st.rerun()
-                with col_nb2:
-                    if nota_sel_id:
-                        if st.button("🗑️ Excluir Nota", use_container_width=True, key="btn_excluir_nota"):
-                            if apagar_nota(nota_sel_id):
-                                st.session_state.nota_selecionada_id = None
-                                st.success("🗑️ Nota excluída!")
-                                st.rerun()
+                if btn_s and tit:
+                    target_id = id_atual if id_atual else str(uuid.uuid4())
+                    if salvar_nota(target_id, usuario_atual, tit, cli, txt):
+                        st.session_state.nota_selecionada_id = target_id
+                        st.success("✅ Salvo com sucesso no banco de dados!")
+                        st.rerun()
+                if btn_d and id_atual:
+                    if apagar_nota(id_atual):
+                        st.session_state.nota_selecionada_id = None
+                        st.rerun()
 
 
 # =====================================================================
-# ABA 9: PAINEL ADMIN (GERENCIAMENTO DE USUÁRIOS)
+# PAINEL ADMIN / SUPERVISOR
 # =====================================================================
 if aba_admin is not None:
     with aba_admin:
-        cabecalho_pagina("Painel de Administração de Usuários", "Gerencie acessos, níveis de permissão e redefinições de senha da equipe.")
+        is_master_admin = bool(st.session_state.get("e_admin", False))
+        is_sup_access = bool(st.session_state.get("e_supervisor", False)) and not is_master_admin
 
-        banco_users = carregar_banco_usuarios()
+        # Hierarquia oficial de perfis: 1º Administrador (Mestre) -> 2º Supervisor -> 3º Convencional
+        ORDEM_HIERARQUIA = {"admin": 1, "supervisor": 2, "convencional": 3}
+        NIVEIS_PERMITIDOS_CADASTRO = ["admin", "supervisor", "convencional"] if is_master_admin else ["supervisor", "convencional"]
 
-        col_cad_u, col_ger_u = st.columns([1.4, 2.6])
+        def _nivel_normalizado(info_u):
+            n = str(info_u.get("nivel_acesso", "convencional")).strip().lower()
+            return n if n in ORDEM_HIERARQUIA else "convencional"
 
-        with col_cad_u:
-            st.markdown("### ➕ Cadastrar Novo Usuário")
+        def _rotulo_nivel(nivel_str):
+            n = str(nivel_str).strip().lower()
+            if n == "admin":
+                return "1º • Administrador (Mestre)"
+            elif n == "supervisor":
+                return "2º • Supervisor"
+            return "3º • Convencional"
+
+        def _pode_gerenciar_usuario(alvo_u, info_u):
+            if is_master_admin:
+                return True
+            if is_sup_access:
+                return (str(alvo_u).strip().lower() != "admin") and (_nivel_normalizado(info_u) in ("convencional", "supervisor"))
+            return False
+
+        if is_master_admin:
+            cabecalho_pagina(
+                "Painel de Administração Master",
+                "Hierarquia de Perfis: 1º Administrador (Mestre) • 2º Supervisor • 3º Convencional — Gestão total de usuários."
+            )
+            st.info("⭐ **Acesso Master (Admin):** Você possui permissão total para incluir, modificar nomes e níveis, resetar senhas e excluir todos os usuários do sistema.")
+        else:
+            cabecalho_pagina(
+                "Painel de Gestão de Usuários",
+                "Hierarquia de Perfis: 2º Supervisor • 3º Convencional — Gestão restrita aos perfis Convencional e Supervisor."
+            )
+            st.info("📊 **Acesso Supervisor:** Você pode incluir, modificar nomes e níveis, resetar senhas e excluir apenas usuários de perfil **Convencional** e **Supervisor**. Contas **Administrador** são protegidas.")
+
+        banco_usuarios = carregar_banco_usuarios()
+
+        usuarios_ordenados_todos = sorted(
+            banco_usuarios.keys(),
+            key=lambda u: (
+                0 if u == "admin" else 1,
+                ORDEM_HIERARQUIA.get(_nivel_normalizado(banco_usuarios[u]), 99),
+                u
+            )
+        )
+
+        usuarios_gerenciaveis = [
+            u for u in usuarios_ordenados_todos
+            if _pode_gerenciar_usuario(u, banco_usuarios[u])
+        ]
+
+        col_adm1, col_adm2 = st.columns([1, 1])
+
+        with col_adm1:
+            st.subheader("1. Incluir Novo Usuário")
+            st.caption("A senha inicial será sempre **123456** com troca obrigatória no primeiro acesso.")
+
             with st.form("form_novo_usuario"):
-                novo_u_nome = st.text_input("Nome de Usuário *", placeholder="Ex: joao.silva").strip().lower()
-                novo_u_nivel = st.selectbox(
-                    "Nível de Acesso *",
-                    ["convencional", "supervisor", "admin"],
-                    format_func=lambda x: {
-                        "convencional": "👤 Colaborador (Convencional)",
-                        "supervisor": "📊 Supervisor",
-                        "admin": "⭐ Administrador"
-                    }.get(x, x)
+                novo_user = st.text_input("Nome do Usuário", placeholder="ex: rodrigo.carvalho").strip().lower()
+                nivel_acesso = st.selectbox(
+                    "Nível de Acesso (Ordem Hierárquica)",
+                    NIVEIS_PERMITIDOS_CADASTRO,
+                    index=len(NIVEIS_PERMITIDOS_CADASTRO) - 1,
+                    format_func=_rotulo_nivel
                 )
-                novo_u_senha = st.text_input("Senha Inicial *", value="123456").strip()
-                forcar_troca = st.checkbox("Exigir troca de senha no primeiro acesso", value=True)
-                btn_criar_u = st.form_submit_button("✅ Cadastrar Usuário", type="primary")
+                btn_cadastrar = st.form_submit_button("➕ Cadastrar Usuário", type="primary")
 
-                if btn_criar_u:
-                    if not novo_u_nome or not novo_u_senha:
-                        st.error("⚠️ Preencha o nome de usuário e a senha inicial.")
-                    elif novo_u_nome in banco_users:
-                        st.error(f"⚠️ O usuário '{novo_u_nome}' já existe.")
+                if btn_cadastrar:
+                    if not novo_user:
+                        st.error("⚠️ Preencha o nome do usuário.")
+                    elif novo_user in banco_usuarios:
+                        st.warning(f"⚠️ O usuário '{novo_user}' já existe.")
+                    elif nivel_acesso not in NIVEIS_PERMITIDOS_CADASTRO:
+                        st.error("⛔ Acesso negado: Você não tem permissão para atribuir este nível de acesso.")
                     else:
-                        if salvar_usuario(novo_u_nome, novo_u_senha, nivel_acesso=novo_u_nivel, precisa_trocar=forcar_troca):
-                            st.success(f"✅ Usuário '{novo_u_nome}' cadastrado com sucesso!")
+                        if salvar_usuario(novo_user, "123456", nivel_acesso=nivel_acesso, precisa_trocar=True):
+                            st.success(f"✅ Usuário **{novo_user}** ({_rotulo_nivel(nivel_acesso)}) criado com sucesso!")
                             st.rerun()
 
-        with col_ger_u:
-            st.markdown("### 👥 Usuários Cadastrados")
-            lista_u_nomes = sorted(list(banco_users.keys()))
-            usuario_edit_sel = st.selectbox("Selecione um usuário para editar ou redefinir senha:", lista_u_nomes, key="sel_user_admin")
+        with col_adm2:
+            st.subheader("2. Modificar Usuário, Nível & Reset de Senha")
+            if usuarios_gerenciaveis:
+                user_sel_gerenciar = st.selectbox(
+                    "Selecione o Usuário:",
+                    usuarios_gerenciaveis,
+                    format_func=lambda u: f"{u} — {_rotulo_nivel(_nivel_normalizado(banco_usuarios[u]))}",
+                    key="sel_gerenciar_usuario"
+                )
+                info_sel = banco_usuarios[user_sel_gerenciar]
+                nivel_atual_sel = _nivel_normalizado(info_sel)
+                is_root_admin = (user_sel_gerenciar == "admin")
 
-            if usuario_edit_sel and usuario_edit_sel in banco_users:
-                info_u = banco_users[usuario_edit_sel]
-                with st.container(border=True):
-                    st.markdown(f"**Editando:** `{usuario_edit_sel}`")
-                    niveis_disp = ["convencional", "supervisor", "admin"]
-                    nivel_atual_u = info_u.get("nivel_acesso", "convencional")
-                    idx_niv = niveis_disp.index(nivel_atual_u) if nivel_atual_u in niveis_disp else 0
+                with st.form(f"form_alterar_usuario_{user_sel_gerenciar}"):
+                    novo_nome_ed = st.text_input(
+                        "Modificar Nome do Usuário",
+                        value=user_sel_gerenciar,
+                        disabled=is_root_admin
+                    ).strip().lower()
 
-                    ed_u_nome = st.text_input(
-                        "Login do Usuário",
-                        value=usuario_edit_sel,
-                        disabled=(usuario_edit_sel == "admin"),
-                        key=f"ed_unome_{usuario_edit_sel}"
-                    )
-                    ed_u_nivel = st.selectbox(
-                        "Nível de Acesso",
-                        niveis_disp,
-                        index=idx_niv,
-                        disabled=(usuario_edit_sel == "admin"),
-                        format_func=lambda x: {
-                            "convencional": "👤 Colaborador (Convencional)",
-                            "supervisor": "📊 Supervisor",
-                            "admin": "⭐ Administrador"
-                        }.get(x, x),
-                        key=f"ed_univel_{usuario_edit_sel}"
+                    opcoes_niv_ed = ["admin"] if is_root_admin else NIVEIS_PERMITIDOS_CADASTRO
+                    idx_niv_ed = opcoes_niv_ed.index(nivel_atual_sel) if nivel_atual_sel in opcoes_niv_ed else 0
+                    novo_nivel_ed = st.selectbox(
+                        "Modificar Nível de Acesso",
+                        opcoes_niv_ed,
+                        index=idx_niv_ed,
+                        format_func=_rotulo_nivel,
+                        disabled=is_root_admin
                     )
 
-                    col_ub1, col_ub2, col_ub3 = st.columns(3)
-                    with col_ub1:
-                        if st.button("💾 Salvar Alterações", type="primary", use_container_width=True, key=f"btn_save_u_{usuario_edit_sel}"):
-                            ok_alt, msg_alt = alterar_usuario(usuario_edit_sel, ed_u_nome, ed_u_nivel, info_u)
+                    if is_root_admin:
+                        st.caption("🔒 A conta mestre raiz 'admin' mantém seu login e nível Administrador protegidos.")
+
+                    btn_salvar_ed = st.form_submit_button("💾 Salvar Modificações do Usuário", type="primary")
+                    if btn_salvar_ed:
+                        banco_atualizado = carregar_banco_usuarios()
+                        if user_sel_gerenciar not in banco_atualizado or not _pode_gerenciar_usuario(user_sel_gerenciar, banco_atualizado[user_sel_gerenciar]):
+                            st.error("⛔ Acesso negado: Você não tem permissão para modificar este usuário.")
+                        elif novo_nivel_ed not in opcoes_niv_ed:
+                            st.error("⛔ Acesso negado: Nível de acesso não permitido para o seu perfil.")
+                        else:
+                            ok_alt, msg_erro = alterar_usuario(
+                                user_sel_gerenciar,
+                                novo_nome_ed,
+                                novo_nivel_ed,
+                                banco_atualizado[user_sel_gerenciar]
+                            )
                             if ok_alt:
-                                st.success("✅ Usuário atualizado com sucesso!")
+                                if st.session_state.usuario_atual == user_sel_gerenciar and novo_nome_ed != user_sel_gerenciar:
+                                    st.session_state.usuario_atual = novo_nome_ed
+                                if st.session_state.usuario_atual == novo_nome_ed:
+                                    st.session_state.e_admin = (novo_nivel_ed == "admin")
+                                    st.session_state.e_supervisor = (novo_nivel_ed == "supervisor")
+                                st.success(f"✅ Usuário **{novo_nome_ed}** atualizado com sucesso!")
                                 st.rerun()
                             else:
-                                st.error(f"❌ {msg_alt}")
-                    with col_ub2:
-                        if st.button("🔑 Resetar Senha (123456)", use_container_width=True, key=f"btn_rst_u_{usuario_edit_sel}"):
-                            if salvar_usuario(usuario_edit_sel, "123456", nivel_acesso=nivel_atual_u, precisa_trocar=True):
-                                st.success("✅ Senha redefinida para '123456' com troca obrigatória!")
-                                st.rerun()
-                    with col_ub3:
-                        if usuario_edit_sel != "admin":
-                            if st.button("🗑️ Excluir Usuário", use_container_width=True, key=f"btn_del_u_{usuario_edit_sel}"):
-                                if remover_usuario(usuario_edit_sel):
-                                    st.success(f"🗑️ Usuário '{usuario_edit_sel}' removido!")
-                                    st.rerun()
+                                st.error(f"⚠️ {msg_erro}")
 
-            st.write("")
-            df_users_show = pd.DataFrame([
-                {
-                    "Usuário": u,
-                    "Perfil": {
-                        "convencional": "Colaborador",
-                        "supervisor": "Supervisor",
-                        "admin": "Administrador"
-                    }.get(d.get("nivel_acesso", "convencional"), d.get("nivel_acesso", "")),
-                    "Troca de Senha Pendente": "Sim" if d.get("precisa_trocar_senha") else "Não"
-                }
-                for u, d in sorted(banco_users.items())
-            ])
-            st.dataframe(df_users_show, hide_index=True, use_container_width=True)
-
-
-# =====================================================================
-# BARRA LATERAL: ALTERAR SENHA PRÓPRIA E SAIR
-# =====================================================================
-st.sidebar.divider()
-with st.sidebar.expander("🔑 Alterar Minha Senha"):
-    with st.form("form_alterar_minha_senha"):
-        s_atual = st.text_input("Senha Atual", type="password").strip()
-        s_nova1 = st.text_input("Nova Senha", type="password").strip()
-        s_nova2 = st.text_input("Confirmar Nova Senha", type="password").strip()
-        if st.form_submit_button("Atualizar Senha", type="primary"):
-            u_curr = st.session_state.usuario_atual
-            if s_atual != banco_usuarios.get(u_curr, {}).get("senha"):
-                st.error("Senha atual incorreta.")
-            elif not s_nova1 or s_nova1 != s_nova2:
-                st.error("As novas senhas não conferem.")
+                if st.button("🔄 Resetar Senha para Inicial (123456)", type="secondary", key=f"btn_reset_senha_{user_sel_gerenciar}"):
+                    banco_atualizado = carregar_banco_usuarios()
+                    if user_sel_gerenciar not in banco_atualizado or not _pode_gerenciar_usuario(user_sel_gerenciar, banco_atualizado[user_sel_gerenciar]):
+                        st.error("⛔ Acesso negado: Você não tem permissão para resetar a senha deste usuário.")
+                    else:
+                        curr_nivel = _nivel_normalizado(banco_atualizado[user_sel_gerenciar])
+                        if salvar_usuario(user_sel_gerenciar, "123456", nivel_acesso=curr_nivel, precisa_trocar=True):
+                            st.success(f"✅ Senha do usuário **{user_sel_gerenciar}** resetada para **123456**!")
+                            st.rerun()
             else:
-                niv_curr = banco_usuarios[u_curr]["nivel_acesso"]
-                if salvar_usuario(u_curr, s_nova1, nivel_acesso=niv_curr, precisa_trocar=False):
-                    st.success("Senha atualizada!")
+                st.info("ℹ️ Nenhum usuário disponível para modificação ou reset no seu nível de permissão.")
 
-if st.sidebar.button("🚪 Sair do Sistema", use_container_width=True):
+        st.divider()
+        st.subheader("3. Usuários Cadastrados (Ordem Hierárquica) & Exclusão")
+
+        data_users = []
+        for k in usuarios_ordenados_todos:
+            v = banco_usuarios[k]
+            nivel_norm = _nivel_normalizado(v)
+            nivel_txt = _rotulo_nivel(nivel_norm)
+            if k == "admin":
+                nivel_txt = "1º • Administrador (Mestre Raiz)"
+
+            data_users.append({
+                "Ordem": ORDEM_HIERARQUIA.get(nivel_norm, 99),
+                "Usuário": k,
+                "Nível de Acesso": nivel_txt,
+                "Status Senha": "⚠️ Troca Pendente" if v["precisa_trocar_senha"] else "🟢 Definida"
+            })
+
+        st.dataframe(pd.DataFrame(data_users), hide_index=True, use_container_width=True)
+
+        usuarios_excluiveis = [
+            u for u in usuarios_gerenciaveis
+            if u != "admin" and u != st.session_state.usuario_atual
+        ]
+
+        if usuarios_excluiveis:
+            col_rem1, col_rem2 = st.columns([2, 1])
+            with col_rem1:
+                user_para_remover = st.selectbox(
+                    "Selecione o usuário para excluir:",
+                    usuarios_excluiveis,
+                    format_func=lambda u: f"{u} — {_rotulo_nivel(_nivel_normalizado(banco_usuarios[u]))}",
+                    key="sel_rem"
+                )
+            with col_rem2:
+                st.write(""); st.write("")
+                if st.button("🗑️ Excluir Usuário do Banco", key="btn_rem_u"):
+                    banco_atualizado = carregar_banco_usuarios()
+                    if user_para_remover not in banco_atualizado or not _pode_gerenciar_usuario(user_para_remover, banco_atualizado[user_para_remover]):
+                        st.error("⛔ Acesso negado: Você não tem permissão para excluir este usuário.")
+                    elif remover_usuario(user_para_remover):
+                        st.success(f"✅ Usuário **{user_para_remover}** excluído do banco de dados!")
+                        st.rerun()
+        else:
+            st.caption("ℹ️ Nenhum usuário disponível para exclusão no seu nível de acesso.")
+
+# --- BARRA LATERAL LOGOUT ---
+st.sidebar.divider()
+if st.sidebar.button("🚪 Sair (Logout)", use_container_width=True):
     st.session_state.autenticado = False
     st.session_state.usuario_atual = ""
     st.session_state.e_admin = False
     st.session_state.e_supervisor = False
     st.session_state.troca_obrigatoria = False
+    st.session_state.df_excel_agenda = None
     st.rerun()
