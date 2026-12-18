@@ -95,9 +95,9 @@ def renderizar_kanban_interativo_html(tipo_acompanhamento, cards_por_mes, meses_
             st_txt = html_lib.escape(st_nome_item)
             if st_txt:
                 partes_meta.insert(0, f'<div class="kb-card-meta kb-card-status" style="background:{hex_cor}26;border:1px solid {hex_cor}">{st_txt}</div>')
-            if is_comodato:
+           if is_comodato:
                 kg_txt = html_lib.escape(formatar_kg(item.get("volume_kg", 0) or 0))
-                partes_meta.insert(1, f'<div class="kb-card-meta kb-card-kg">⚖️ {kg_txt}</div>')
+                partes_meta.insert(0, f'<div class="kb-card-meta kb-card-kg">⚖️ {kg_txt}</div>')
 
             meta_div = f'<div class="kb-card-meta-group">{"".join(partes_meta)}</div>' if partes_meta else ""
 
