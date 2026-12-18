@@ -36,8 +36,9 @@ CUSTOM_CSS = """
 
 html, body, [class*="css"], .stApp {
   font-family: 'Plus Jakarta Sans', 'Segoe UI', Roboto, Helvetica, Arial, sans-serif !important;
-  background-color: #EEF3F9 !important;
+  background: linear-gradient(180deg, #F4F7FB 0%, #EAF0F7 100%) !important;
   color: #1B2A3A !important;
+  -webkit-font-smoothing: antialiased;
 }
 
 [data-testid="stHeader"] { background: transparent !important; }
@@ -126,15 +127,14 @@ div[data-testid="stTabs"] div[data-baseweb="tab-highlight"] {
   display: none !important;
 }
 
-/* --- CONTAINER PRINCIPAL --- */
+/* --- CONTAINER PRINCIPAL (conteúdo direto sobre o fundo; cada bloco é seu próprio cartão) --- */
 .block-container, [data-testid="stMainBlockContainer"] {
-  max-width: 1460px !important;
-  margin: 1.1rem auto 2rem auto !important;
-  padding: 1.7rem 2.3rem 2.4rem 2.3rem !important;
-  background: #FFFFFF !important;
-  border-radius: 18px !important;
-  border: 1px solid #E2E8F0 !important;
-  box-shadow: 0 2px 6px rgba(10, 37, 64, 0.04), 0 12px 32px rgba(10, 37, 64, 0.07) !important;
+  max-width: 1480px !important;
+  margin: 0.4rem auto 2rem auto !important;
+  padding: 1.4rem 2rem 2.4rem 2rem !important;
+  background: transparent !important;
+  border: none !important;
+  box-shadow: none !important;
 }
 
 /* --- CABEÇALHO EXECUTIVO CONSIGAZ --- */
@@ -145,10 +145,10 @@ div[data-testid="stTabs"] div[data-baseweb="tab-highlight"] {
   position: relative;
   padding: 1.1rem 1.4rem;
   margin-bottom: 1.75rem; 
-  background: linear-gradient(135deg, #F8FBFF 0%, #EDF4FC 100%);
-  border: 1px solid #D6E4F5;
-  border-radius: 14px;
-  box-shadow: 0 2px 10px rgba(0, 85, 165, 0.05);
+  background: #FFFFFF;
+  border: 1px solid #E2E8F0;
+  border-radius: 16px;
+  box-shadow: 0 1px 3px rgba(10, 37, 64, 0.05), 0 8px 24px rgba(10, 37, 64, 0.06);
 }
 .cg-header::after { 
   content: ""; 
@@ -189,78 +189,97 @@ div[data-testid="stTabs"] div[data-baseweb="tab-highlight"] {
   font-weight: 500 !important; 
 }
 
-/* --- BARRA LATERAL --- */
+/* --- BARRA LATERAL (azul institucional escuro) --- */
 [data-testid="stSidebar"] {
-  background: linear-gradient(180deg, #FFFFFF 0%, #F8FAFC 100%) !important;
-  border-right: 1px solid #E2E8F0 !important;
+  background: linear-gradient(180deg, #0A2540 0%, #0B3260 100%) !important;
+  border-right: none !important;
+  box-shadow: 4px 0 24px rgba(10, 37, 64, 0.18) !important;
 }
+[data-testid="stSidebar"] hr { border-color: rgba(255, 255, 255, 0.14) !important; }
+[data-testid="stSidebar"] [data-testid="stSidebarCollapseButton"] button,
+[data-testid="stSidebar"] [data-testid="stSidebarCollapseButton"] svg,
+[data-testid="stSidebarCollapseButton"] svg { color: #CBD5E1 !important; fill: #CBD5E1 !important; }
 .cg-side-brand { 
-  padding: 0.9rem 0.6rem 1.2rem 0.6rem; 
-  margin-bottom: 1rem; 
-  border-bottom: 1px solid #E2E8F0; 
+  padding: 0.6rem 0.4rem 1.1rem 0.4rem; 
+  margin-bottom: 0.9rem; 
+  border-bottom: 1px solid rgba(255, 255, 255, 0.14); 
   text-align: center;
 }
 .cg-side-logo-wrapper {
   background: #FFFFFF;
-  padding: 8px 14px;
+  padding: 8px 16px;
   border-radius: 12px;
   display: inline-block;
-  border: 1px solid #E2E8F0;
-  box-shadow: 0 3px 10px rgba(10, 37, 64, 0.06);
+  box-shadow: 0 4px 14px rgba(0, 0, 0, 0.22);
 }
 .cg-side-logo { height: 36px; max-width: 100%; width: auto; display: inline-block; object-fit: contain; }
 .cg-side-name { 
-  margin-top: 0.65rem; 
+  margin-top: 0.7rem; 
   font-family: 'Outfit', sans-serif !important;
-  font-size: 0.74rem; 
+  font-size: 0.72rem; 
   font-weight: 700; 
-  color: #0055A5 !important; 
-  letter-spacing: 0.09em; 
+  color: #F5A94F !important; 
+  letter-spacing: 0.14em; 
   text-transform: uppercase; 
 }
 
 .cg-user-card {
-  background: #F0F7FF;
-  border: 1px solid #BFDBFE;
-  border-left: 4px solid #0055A5;
-  border-radius: 10px;
+  background: rgba(255, 255, 255, 0.07);
+  border: 1px solid rgba(255, 255, 255, 0.12);
+  border-left: 4px solid #F28C28;
+  border-radius: 12px;
   padding: 0.65rem 0.85rem;
-  margin-bottom: 0.75rem;
+  margin-bottom: 0.9rem;
 }
 .cg-user-name {
   font-size: 0.88rem;
   font-weight: 700;
-  color: #0A2540;
+  color: #FFFFFF !important;
 }
 .cg-user-role {
   font-size: 0.76rem;
   font-weight: 600;
-  color: #0055A5;
+  color: #9CC4F0 !important;
   margin-top: 2px;
 }
 
 /* --- MENU LATERAL (abas como botões) --- */
 .cg-menu-titulo {
   font-family: 'Outfit', sans-serif !important;
-  font-size: 0.72rem; font-weight: 700; letter-spacing: 0.09em;
-  text-transform: uppercase; color: #64748B !important;
-  margin: 0.4rem 0 0.4rem 0.2rem;
+  font-size: 0.7rem; font-weight: 700; letter-spacing: 0.14em;
+  text-transform: uppercase; color: #7F9BBF !important;
+  margin: 0.3rem 0 0.45rem 0.25rem;
 }
 [data-testid="stSidebar"] div.stButton > button {
   justify-content: flex-start !important;
   text-align: left !important;
+  padding: 0.6rem 0.85rem !important;
 }
 [data-testid="stSidebar"] div.stButton > button p { text-align: left !important; }
 [data-testid="stSidebar"] div.stButton > button[kind="secondary"] {
-  background: #FFFFFF !important;
-  color: #0A2540 !important;
-  border: 1px solid #E2E8F0 !important;
+  background: transparent !important;
+  color: #D5E2F2 !important;
+  border: 1px solid transparent !important;
+  box-shadow: none !important;
+  font-weight: 600 !important;
 }
+[data-testid="stSidebar"] div.stButton > button[kind="secondary"] p { color: #D5E2F2 !important; }
 [data-testid="stSidebar"] div.stButton > button[kind="secondary"]:hover {
-  background: #F0F7FF !important;
-  border-color: #0055A5 !important;
-  color: #0055A5 !important;
+  background: rgba(255, 255, 255, 0.10) !important;
+  border-color: rgba(255, 255, 255, 0.16) !important;
+  transform: none !important;
+  box-shadow: none !important;
 }
+[data-testid="stSidebar"] div.stButton > button[kind="secondary"]:hover p { color: #FFFFFF !important; }
+[data-testid="stSidebar"] div.stButton > button[kind="primary"] {
+  background: #0055A5 !important;
+  color: #FFFFFF !important;
+  border: 1px solid #2B7BD0 !important;
+  border-left: 4px solid #F28C28 !important;
+  box-shadow: 0 4px 14px rgba(0, 0, 0, 0.25) !important;
+  transform: none !important;
+}
+[data-testid="stSidebar"] div.stButton > button[kind="primary"] p { color: #FFFFFF !important; }
 
 /* --- BOTÕES PADRÃO --- */
 div.stButton > button,
@@ -399,8 +418,10 @@ div.stButton > button[kind="secondary"]:hover {
   background: #F8FAFC !important;
   border: 1px solid #E2E8F0 !important;
   border-top: 3px solid #0055A5 !important;
-  border-radius: 12px !important;
+  border-radius: 14px !important;
   padding: 0.8rem 1rem !important;
+  background: #FFFFFF !important;
+  box-shadow: 0 1px 3px rgba(10, 37, 64, 0.05) !important;
 }
 [data-testid="stMetricValue"] {
   font-family: 'Outfit', sans-serif !important;
@@ -410,9 +431,9 @@ div.stButton > button[kind="secondary"]:hover {
 
 [data-testid="stExpander"] {
   background-color: #FFFFFF !important;
-  border: 1px solid #CBD5E1 !important;
-  border-radius: 12px !important;
-  box-shadow: 0 2px 6px rgba(15, 23, 42, 0.04) !important;
+  border: 1px solid #E2E8F0 !important;
+  border-radius: 14px !important;
+  box-shadow: 0 1px 3px rgba(10, 37, 64, 0.05) !important;
 }
 
 div[data-baseweb="input"] > div,
@@ -429,6 +450,11 @@ div[data-baseweb="select"] > div:focus-within {
   border-color: #0055A5 !important;
   box-shadow: 0 0 0 3px rgba(0, 85, 165, 0.12) !important;
 }
+
+/* Barra de rolagem discreta */
+::-webkit-scrollbar { width: 10px; height: 10px; }
+::-webkit-scrollbar-thumb { background: #C3CFDD; border-radius: 8px; border: 2px solid transparent; background-clip: content-box; }
+::-webkit-scrollbar-thumb:hover { background: #9FB1C6; background-clip: content-box; border: 2px solid transparent; }
 
 hr {
   border-color: #E2E8F0 !important;
