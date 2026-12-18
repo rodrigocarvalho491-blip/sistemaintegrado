@@ -45,10 +45,11 @@ def renderizar_kanban_interativo_html(tipo_acompanhamento, cards_por_mes, meses_
 
             st_nome_item = str(item.get("status", "") or "")
             hex_cor = html_lib.escape(str(dict_hex.get(st_nome_item) or EMOJI_PARA_HEX.get(cor, "#94A3B8")))
-            card_attrs = f' style="border-left:4px solid {hex_cor}"'
+            st_tt = html_lib.escape(st_nome_item)
+            card_attrs = f' style="border-left:4px solid {hex_cor}" title="{st_tt}"'
             if is_comodato:
                 resumo_tt = html_lib.escape(str(item.get("comodato_resumo", "") or ""))
-                card_attrs = f' style="border-left:4px solid {hex_cor}" title="{resumo_tt}"'
+                card_attrs = f' style="border-left:4px solid {hex_cor}" title="{st_tt} — {resumo_tt}"'
 
             partes_meta = []
             if usr_dono:
@@ -75,12 +76,10 @@ def renderizar_kanban_interativo_html(tipo_acompanhamento, cards_por_mes, meses_
                             f'<div class="kb-card-meta {classe_com}">💵 {html_lib.escape(comissao)}</div>'
                         )
 
-            st_txt = html_lib.escape(st_nome_item)
-            if st_txt:
-                partes_meta.insert(0, f'<div class="kb-card-meta kb-card-status" style="background:{hex_cor}26;border:1px solid {hex_cor}">{st_txt}</div>')
+            # O status é indicado apenas pela cor da barra lateral (sem selo de texto).
             if is_comodato:
                 kg_txt = html_lib.escape(formatar_kg(item.get("volume_kg", 0) or 0))
-                partes_meta.insert(1, f'<div class="kb-card-meta kb-card-kg">⚖️ {kg_txt}</div>')
+                partes_meta.insert(0, f'<div class="kb-card-meta kb-card-kg">⚖️ {kg_txt}</div>')
 
             meta_div = f'<div class="kb-card-meta-group">{"".join(partes_meta)}</div>' if partes_meta else ""
 
@@ -132,9 +131,6 @@ def renderizar_kanban_interativo_html(tipo_acompanhamento, cards_por_mes, meses_
             alt += 5 + 23
         if tem_com:
             alt += 4 + 26
-        st_len = len(str(item.get("status", "") or ""))
-        if st_len:
-            alt += 4 + 23 + (14 if st_len > 18 else 0)
         if is_comodato:
             alt += 4 + 23
         return alt
