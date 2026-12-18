@@ -186,9 +186,9 @@ def renderizar_kanban_interativo_html(tipo_acompanhamento, cards_por_mes, meses_
             min-width: 0;
             width: 100%;
             height: auto;
-            background: #F8FAFC;
-            border: 1px solid #D8E2EE;
-            border-radius: 12px;
+            background: #F1F5F9;
+            border: 1px solid #E2E8F0;
+            border-radius: 14px;
             padding: 9px 7px;
             min-height: 205px;
             display: flex;
@@ -207,7 +207,7 @@ def renderizar_kanban_interativo_html(tipo_acompanhamento, cards_por_mes, meses_
             font-family: 'Outfit', sans-serif;
             font-weight: 800;
             color: #0055A5;
-            border-bottom: 2px solid #0055A5;
+            border-bottom: 2px solid #D6E4F5;
             padding: 0 3px 6px 3px;
             margin-bottom: 8px;
             font-size: 14px;
@@ -230,11 +230,11 @@ def renderizar_kanban_interativo_html(tipo_acompanhamento, cards_por_mes, meses_
         }}
         .kb-card {{
             background: #FFFFFF;
-            border: 1px solid #CBD5E1;
-            border-radius: 9px;
+            border: 1px solid #E2E8F0;
+            border-radius: 11px;
             padding: 7px 8px;
             cursor: grab;
-            box-shadow: 0 1px 4px rgba(10,37,64,0.05);
+            box-shadow: 0 1px 2px rgba(10,37,64,0.06), 0 2px 6px rgba(10,37,64,0.04);
             transition: transform 0.14s ease, box-shadow 0.14s ease, border-color 0.14s ease;
             user-select: none;
             word-wrap: break-word;
@@ -246,8 +246,8 @@ def renderizar_kanban_interativo_html(tipo_acompanhamento, cards_por_mes, meses_
         }}
         .kb-card:hover {{
             transform: translateY(-2px);
-            box-shadow: 0 5px 12px rgba(0,85,165,0.15);
-            border-color: #0055A5;
+            box-shadow: 0 8px 18px rgba(0,85,165,0.16);
+            border-color: #9CC0E8;
         }}
         .kb-card:active {{
             cursor: grabbing;
