@@ -281,59 +281,33 @@ div[data-testid="stTabs"] div[data-baseweb="tab-highlight"] {
 }
 [data-testid="stSidebar"] div.stButton > button[kind="primary"] p { color: #FFFFFF !important; }
 
-/* --- TELA INICIAL: cartões de atalho --- */
-.element-container:has(.cg-home-marker),
-[data-testid="stElementContainer"]:has(.cg-home-marker),
-.element-container:has(.cg-home-logo-marker),
-[data-testid="stElementContainer"]:has(.cg-home-logo-marker) { display: none !important; }
-
-[data-testid="stElementContainer"]:has(.cg-home-marker) + [data-testid="stElementContainer"] [data-testid="stHorizontalBlock"],
-.element-container:has(.cg-home-marker) + .element-container [data-testid="stHorizontalBlock"] {
-  gap: 1rem !important;
-  margin-bottom: 0.4rem !important;
-}
-[data-testid="stElementContainer"]:has(.cg-home-marker) + [data-testid="stElementContainer"] div.stButton > button,
-.element-container:has(.cg-home-marker) + .element-container div.stButton > button {
-  min-height: 128px !important;
-  padding: 1rem 1.15rem !important;
-  border-radius: 16px !important;
-  display: flex !important;
-  flex-direction: column !important;
-  align-items: flex-start !important;
+/* --- TELA INICIAL: atalhos (botões com ícone + título) --- */
+[class*="st-key-home_card_"] div.stButton > button[kind="secondary"] {
+  min-height: 84px !important;
+  padding: 0.9rem 1.2rem !important;
+  border-radius: 14px !important;
   justify-content: flex-start !important;
   text-align: left !important;
   background: #FFFFFF !important;
   border: 1px solid #E2E8F0 !important;
-  border-top: 4px solid #0055A5 !important;
-  box-shadow: 0 1px 3px rgba(10, 37, 64, 0.05), 0 8px 20px rgba(10, 37, 64, 0.05) !important;
-  transition: all 0.2s ease !important;
+  border-left: 5px solid #0055A5 !important;
+  box-shadow: 0 1px 3px rgba(10, 37, 64, 0.05) !important;
+  transition: all 0.18s ease !important;
 }
-[data-testid="stElementContainer"]:has(.cg-home-marker) + [data-testid="stElementContainer"] div.stButton > button:hover,
-.element-container:has(.cg-home-marker) + .element-container div.stButton > button:hover {
-  transform: translateY(-3px) !important;
-  border-top-color: #F28C28 !important;
-  box-shadow: 0 12px 28px rgba(0, 85, 165, 0.16) !important;
-}
-[data-testid="stElementContainer"]:has(.cg-home-marker) + [data-testid="stElementContainer"] div.stButton > button p:first-child,
-.element-container:has(.cg-home-marker) + .element-container div.stButton > button p:first-child {
+[class*="st-key-home_card_"] div.stButton > button[kind="secondary"] p {
   font-family: 'Outfit', sans-serif !important;
-  font-size: 1.1rem !important;
-  font-weight: 800 !important;
+  font-size: 1.08rem !important;
+  font-weight: 700 !important;
   color: #0A2540 !important;
-  line-height: 1.25 !important;
-  margin: 0 0 8px 0 !important;
   text-align: left !important;
-}
-[data-testid="stElementContainer"]:has(.cg-home-marker) + [data-testid="stElementContainer"] div.stButton > button p:last-child,
-.element-container:has(.cg-home-marker) + .element-container div.stButton > button p:last-child {
-  font-family: 'Plus Jakarta Sans', sans-serif !important;
-  font-size: 0.84rem !important;
-  font-weight: 500 !important;
-  color: #64748B !important;
-  line-height: 1.4 !important;
   margin: 0 !important;
-  text-align: left !important;
 }
+[class*="st-key-home_card_"] div.stButton > button[kind="secondary"]:hover {
+  transform: translateY(-2px) !important;
+  border-left-color: #F28C28 !important;
+  box-shadow: 0 8px 20px rgba(0, 85, 165, 0.14) !important;
+}
+[class*="st-key-home_card_"] div.stButton > button[kind="secondary"]:hover p { color: #0055A5 !important; }
 
 /* --- BOTÕES PADRÃO --- */
 div.stButton > button,
@@ -625,15 +599,12 @@ def cabecalho_pagina(titulo, subtitulo):
 
 
 def css_logo_botao_inicio():
-    """CSS que transforma o botão logo abaixo do marcador 'cg-home-logo-marker' no logo clicável.
+    """CSS que transforma o botão de chave 'logo_voltar_inicio' (menu lateral) no logo clicável.
     Devolve '' se o arquivo do logo não existir (nesse caso o botão aparece como texto)."""
     b64 = _logo_base64(LOGO_APP_PATH)
     if not b64:
         return ""
-    sel = ('[data-testid="stSidebar"] [data-testid="stElementContainer"]:has(.cg-home-logo-marker) + '
-           '[data-testid="stElementContainer"] div.stButton > button')
-    sel_old = ('[data-testid="stSidebar"] .element-container:has(.cg-home-logo-marker) + '
-               '.element-container div.stButton > button')
+    sel = '[data-testid="stSidebar"] [class*="st-key-logo_voltar_inicio"] div.stButton > button[kind="secondary"]'
     regra = (
         "{ height: 64px !important; min-height: 64px !important; width: 100% !important;"
         f" background: #FFFFFF url(data:image/png;base64,{b64}) center / auto 36px no-repeat !important;"
@@ -642,7 +613,4 @@ def css_logo_botao_inicio():
         " font-size: 0 !important; cursor: pointer !important; transition: transform .15s ease, box-shadow .15s ease !important; }"
     )
     hover = "{ transform: translateY(-2px) !important; box-shadow: 0 8px 20px rgba(0,0,0,0.32) !important; background-color: #FFFFFF !important; }"
-    oculta_p = "{ display: none !important; }"
-    return (f"<style>{sel}{regra} {sel_old}{regra} "
-            f"{sel}:hover{hover} {sel_old}:hover{hover} "
-            f"{sel} p{oculta_p} {sel_old} p{oculta_p}</style>")
+    return f"<style>{sel}{regra} {sel}:hover{hover} {sel} p{{ display: none !important; }}</style>"
