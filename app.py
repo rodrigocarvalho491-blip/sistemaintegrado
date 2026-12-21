@@ -123,7 +123,8 @@ if st.session_state.troca_obrigatoria:
 # =====================================================================
 # Logo clicável: leva para a tela inicial (Menu). O CSS transforma este botão no logo.
 _css_logo = css_logo_botao_inicio()
-st.sidebar.markdown('<div class="cg-home-logo-marker"></div>' + _css_logo, unsafe_allow_html=True)
+if _css_logo:
+    st.sidebar.markdown(_css_logo, unsafe_allow_html=True)
 if st.sidebar.button(
     "Início" if _css_logo else "🏠 Voltar ao início",
     key="logo_voltar_inicio",
