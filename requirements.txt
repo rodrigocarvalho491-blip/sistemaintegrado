@@ -1,9 +1,11 @@
-streamlit
+streamlit>=1.36
 pandas
 numpy
 requests
 altair
-openpyxl
+openpyxl>=3.1
 fpdf
 pillow
 supabase
+streamlit-mic-recorder
+SpeechRecognition
