@@ -32,7 +32,7 @@ st.set_page_config(
 # --- MÓDULOS DO SISTEMA (importados depois do set_page_config, que deve ser o 1º comando do Streamlit) ---
 from core.db import carregar_banco_usuarios, salvar_usuario
 from core.tema import _logo_html, aplicar_tema, cabecalho_pagina, css_logo_botao_inicio
-from abas import admin, agenda, consumo_extra, contratos, inicio, lista_pecas, notas, prospects, reativacao, tratativa, vendas
+from abas import admin, administradoras, agenda, consumo_extra, contratos, inicio, lista_pecas, notas, prospects, reativacao, tratativa, vendas
 
 aplicar_tema()
 
@@ -160,6 +160,7 @@ else:
         "🎯 Indicação de Prospects",
         "🔁 Reativação de Clientes",
         "⛽ Consumo Extra",
+        "🏢 Administradoras",
         "📦 Lista de Peças",
         "📓 Bloco de Notas Pessoal"
     ]
@@ -199,6 +200,7 @@ if st.session_state.e_admin:
     aba_notas = None
     aba_inicio = None
     aba_lista_pecas = None
+    aba_administradoras = None
 else:
     aba_inicio = _aba_se_ativa(inicio.NOME_INICIO)
     aba_tratativa = _aba_se_ativa("🛠️ Tratativa de Ocorrências")
@@ -208,6 +210,7 @@ else:
     aba_prospects = _aba_se_ativa("🎯 Indicação de Prospects")
     aba_reativacao = _aba_se_ativa("🔁 Reativação de Clientes")
     aba_consumo_extra = _aba_se_ativa("⛽ Consumo Extra")
+    aba_administradoras = _aba_se_ativa("🏢 Administradoras")
     aba_lista_pecas = _aba_se_ativa("📦 Lista de Peças")
     aba_notas = _aba_se_ativa("📓 Bloco de Notas Pessoal")
     aba_admin = _aba_se_ativa("⚙️ Painel Admin") if st.session_state.e_supervisor else None
@@ -219,6 +222,9 @@ if "nota_selecionada_id" not in st.session_state: st.session_state.nota_selecion
 # =====================================================================
 if aba_inicio is not None:
     inicio.renderizar(aba_inicio, lista_abas)
+
+if aba_administradoras is not None:
+    administradoras.renderizar(aba_administradoras)
 
 if aba_lista_pecas is not None:
     lista_pecas.renderizar(aba_lista_pecas)
