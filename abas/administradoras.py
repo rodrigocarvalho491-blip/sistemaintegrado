@@ -6,7 +6,6 @@ Visão geral: todos os usuários veem e editam todos os registros.
 Para alterar esta aba, edite somente este arquivo.
 """
 
-import altair as alt
 import pandas as pd
 import streamlit as st
 
@@ -72,9 +71,9 @@ def renderizar(aba):
                       help="Condomínios administrados que ainda não são Consigaz")
             st.progress(min(max(cob_geral / 100, 0.0), 1.0), text=f"{ROTULO_COBERTURA} geral: {_pct(cob_geral)}")
 
-            st.markdown("#### 📊 Consigaz x potencial em aberto, por administradora")
+            st.markdown("#### 🏢 Dados por administradora")
             ordem_graf = st.radio(
-                "Ordenar gráfico e tabela por",
+                "Ordenar tabela por",
                 [f"Maior potencial em aberto", f"Maior {ROTULO_COBERTURA.lower()}", f"Menor {ROTULO_COBERTURA.lower()}", "Nome (A–Z)"],
                 horizontal=True, key="adm_ordem")
             if ordem_graf.startswith("Maior potencial"):
@@ -85,22 +84,6 @@ def renderizar(aba):
                 df = df.sort_values(["cobertura", "nome"], ascending=[True, True])
             else:
                 df = df.sort_values("nome", key=lambda s: s.str.lower())
-
-            graf = pd.concat([
-                pd.DataFrame({"Administradora": df["nome"], "Tipo": "B · Consigaz", "Condomínios": df["qtd_consigaz"]}),
-                pd.DataFrame({"Administradora": df["nome"], "Tipo": "A − B · Potencial em aberto", "Condomínios": df["potencial"]}),
-            ])
-            chart = alt.Chart(graf).mark_bar(cornerRadiusEnd=4).encode(
-                y=alt.Y("Administradora:N", sort=list(df["nome"]), title=None),
-                x=alt.X("Condomínios:Q", stack="zero", title="Condomínios"),
-                color=alt.Color("Tipo:N", title=None, sort=["B · Consigaz", "A − B · Potencial em aberto"],
-                                scale=alt.Scale(domain=["B · Consigaz", "A − B · Potencial em aberto"],
-                                                range=["#0055A5", "#F28C28"]),
-                                legend=alt.Legend(orient="top")),
-                order=alt.Order("Tipo:N", sort="descending"),
-                tooltip=["Administradora", "Tipo", "Condomínios"],
-            ).properties(height=max(120, 34 * len(df) + 50))
-            st.altair_chart(chart, use_container_width=True)
 
             tabela = pd.DataFrame({
                 "": df["cobertura"].apply(_semaforo),
@@ -136,8 +119,8 @@ def renderizar(aba):
             with st.form("form_nova_adm", clear_on_submit=True):
                 n1, n2, n3 = st.columns(3)
                 nome = n1.text_input("Nome da administradora")
-                responsavel = n2.text_input("Responsável", value=usuario)
-                contato = n3.text_input("Contato")
+                responsavel = n2.text_input("Responsável (na administradora)")
+                contato = n3.text_input("Contato (telefone / e-mail)")
                 q1, q2 = st.columns(2)
                 qtd_a = q1.number_input("A · Qtd. de condomínios administrados", min_value=0, step=1, value=0)
                 qtd_b = q2.number_input("B · Qtd. de condomínios Consigaz", min_value=0, step=1, value=0)
@@ -168,8 +151,8 @@ def renderizar(aba):
                 with st.form(f"form_editar_adm_{sel}"):
                     e1, e2, e3 = st.columns(3)
                     nome_e = e1.text_input("Nome da administradora", value=atual["nome"])
-                    resp_e = e2.text_input("Responsável", value=atual["responsavel"])
-                    cont_e = e3.text_input("Contato", value=atual["contato"])
+                    resp_e = e2.text_input("Responsável (na administradora)", value=atual["responsavel"])
+                    cont_e = e3.text_input("Contato (telefone / e-mail)", value=atual["contato"])
                     f1, f2 = st.columns(2)
                     a_e = f1.number_input("A · Qtd. de condomínios administrados", min_value=0, step=1,
                                           value=int(atual["qtd_administrados"]))
