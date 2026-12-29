@@ -1,6 +1,7 @@
 """Conexão com o Supabase e todas as leituras/gravações (usuários, notas e acompanhamentos)."""
 
 import streamlit as st
+import uuid
 from datetime import datetime
 from supabase import Client, create_client
 
@@ -404,6 +405,60 @@ def reabrir_ocorrencias(numeros, usuario):
     try:
         for n in numeros:
             supabase.table("ocorrencias_tratadas").delete().eq("id", f"{usuario}|{int(n)}").execute()
+        return True, None
+    except Exception as e:
+        return False, str(e)
+
+
+# --- ADMINISTRADORAS DE CONDOMÍNIOS ---
+# Tabela no Supabase: administradoras (ver CRIAR_TABELA_ADMINISTRADORAS.sql).
+# Aba de visão geral: todos os usuários veem e editam todos os registros.
+
+def carregar_administradoras():
+    """Devolve (lista_de_dicts, erro). Em caso de erro (ex.: tabela não criada) devolve ([], "mensagem")."""
+    try:
+        res = supabase.table("administradoras").select("*").execute()
+        linhas = []
+        for r in res.data or []:
+            linhas.append({
+                "id": r.get("id"),
+                "nome": str(r.get("nome") or ""),
+                "responsavel": str(r.get("responsavel") or ""),
+                "contato": str(r.get("contato") or ""),
+                "qtd_administrados": int(r.get("qtd_administrados") or 0),
+                "qtd_consigaz": int(r.get("qtd_consigaz") or 0),
+                "atualizado_por": str(r.get("atualizado_por") or ""),
+                "atualizado_em": str(r.get("atualizado_em") or ""),
+            })
+        return linhas, None
+    except Exception as e:
+        return [], str(e)
+
+
+def salvar_administradora(id_adm, nome, responsavel, contato, qtd_administrados, qtd_consigaz, usuario):
+    """Cria (id_adm vazio) ou atualiza uma administradora. Devolve (ok, erro)."""
+    try:
+        if not id_adm:
+            id_adm = str(uuid.uuid4())
+        supabase.table("administradoras").upsert({
+            "id": id_adm,
+            "nome": nome.strip(),
+            "responsavel": responsavel.strip(),
+            "contato": contato.strip(),
+            "qtd_administrados": int(qtd_administrados),
+            "qtd_consigaz": int(qtd_consigaz),
+            "atualizado_por": usuario,
+            "atualizado_em": datetime.now().strftime("%d/%m/%Y %H:%M"),
+        }).execute()
+        return True, None
+    except Exception as e:
+        return False, str(e)
+
+
+def excluir_administradora(id_adm):
+    """Remove uma administradora. Devolve (ok, erro)."""
+    try:
+        supabase.table("administradoras").delete().eq("id", id_adm).execute()
         return True, None
     except Exception as e:
         return False, str(e)
