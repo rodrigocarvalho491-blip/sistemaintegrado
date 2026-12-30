@@ -182,6 +182,16 @@ def renderizar_kanban_interativo_html(tipo_acompanhamento, cards_por_mes, meses_
                 grid-template-columns: repeat(2, minmax(0, 1fr));
             }}
         }}
+        @media (max-width: 440px) {{
+            .kb-grid {{
+                grid-template-columns: repeat(1, minmax(0, 1fr));
+            }}
+        }}
+        .kb-card {{
+            -webkit-touch-callout: none;
+            -webkit-user-select: none;
+            user-select: none;
+        }}
         .kb-col {{
             min-width: 0;
             width: 100%;
@@ -652,6 +662,37 @@ def renderizar_kanban_interativo_html(tipo_acompanhamento, cards_por_mes, meses_
                     ts: Date.now()
                 }});
             }}
+
+            // Celular/tablet: tocar e segurar o cartão abre o menu "Alterar Status"
+            // (no computador continua o botão direito; arrastar continua funcionando no computador).
+            (function() {{
+                let timer = null, startX = 0, startY = 0, disparou = false;
+                function cancelar() {{ if (timer) {{ clearTimeout(timer); timer = null; }} }}
+                document.addEventListener("touchstart", function(ev) {{
+                    const card = ev.target.closest ? ev.target.closest(".kb-card") : null;
+                    if (!card || !ev.touches || ev.touches.length !== 1) return;
+                    disparou = false;
+                    startX = ev.touches[0].clientX;
+                    startY = ev.touches[0].clientY;
+                    cancelar();
+                    timer = setTimeout(function() {{
+                        disparou = true;
+                        handleCardContextMenu({{
+                            preventDefault: function() {{}}, stopPropagation: function() {{}},
+                            currentTarget: card, clientX: startX, clientY: startY
+                        }}, card.getAttribute("data-id"));
+                    }}, 550);
+                }}, {{ passive: true }});
+                document.addEventListener("touchmove", function(ev) {{
+                    if (!timer || !ev.touches || !ev.touches.length) return;
+                    if (Math.abs(ev.touches[0].clientX - startX) > 10 || Math.abs(ev.touches[0].clientY - startY) > 10) cancelar();
+                }}, {{ passive: true }});
+                document.addEventListener("touchend", function(ev) {{
+                    cancelar();
+                    if (disparou) {{ ev.preventDefault(); disparou = false; }}  // evita o "clique" que fecharia o menu
+                }}, {{ passive: false }});
+                document.addEventListener("touchcancel", cancelar, {{ passive: true }});
+            }})();
         </script>
     </body>
     </html>
