@@ -507,6 +507,52 @@ hr {
   margin-top: 1.15rem !important;
   margin-bottom: 1.15rem !important;
 }
+
+/* ====================== CELULAR E TABLET ====================== */
+@media (max-width: 900px) {
+  .block-container, [data-testid="stMainBlockContainer"] {
+    padding: 0.9rem 1rem 2rem 1rem !important;
+    margin-top: 0 !important;
+  }
+  .cg-header { flex-wrap: wrap; gap: 0.8rem; padding: 0.9rem 1rem; margin-bottom: 1.2rem; }
+  .cg-title { font-size: 1.4rem !important; }
+  .cg-subtitle { font-size: 0.85rem !important; }
+  .cg-logo-wrapper { padding: 6px 10px; }
+  .cg-header-sep { display: none; }
+  .cg-header::after { left: 1rem; width: 110px; }
+  /* colunas do Streamlit: 2 por linha em tablet pequeno */
+  [data-testid="stHorizontalBlock"] { flex-wrap: wrap !important; row-gap: 0.6rem !important; }
+  [data-testid="stHorizontalBlock"] > [data-testid="stColumn"],
+  [data-testid="stHorizontalBlock"] > [data-testid="column"] {
+    min-width: calc(50% - 1rem) !important;
+    flex: 1 1 calc(50% - 1rem) !important;
+  }
+  /* tabelas e editores rolam para o lado dentro do próprio quadro, sem invadir o conteúdo */
+  [data-testid="stDataFrame"], [data-testid="stDataFrameResizable"], [data-testid="stTable"] {
+    max-width: 100% !important; overflow-x: auto !important;
+  }
+  [data-testid="stTable"] table { display: block; overflow-x: auto; white-space: nowrap; }
+  /* toque: botões com área confortável */
+  div.stButton > button, div.stDownloadButton > button, div[data-testid="stFormSubmitButton"] > button {
+    min-height: 2.8rem !important;
+  }
+  /* 16px nos campos evita o zoom automático do iPhone ao digitar */
+  input, textarea, select, [data-baseweb="select"] * { font-size: 16px !important; }
+  [data-testid="stMetric"] { padding: 0.65rem 0.8rem !important; }
+  h1 { font-size: 1.6rem !important; } h2 { font-size: 1.35rem !important; } h3 { font-size: 1.15rem !important; }
+}
+@media (max-width: 560px) {
+  .block-container, [data-testid="stMainBlockContainer"] { padding: 0.7rem 0.6rem 2rem 0.6rem !important; }
+  /* celular: uma coluna por linha (formulários e cartões não se espremem) */
+  [data-testid="stHorizontalBlock"] > [data-testid="stColumn"],
+  [data-testid="stHorizontalBlock"] > [data-testid="column"] {
+    min-width: 100% !important;
+    flex: 1 1 100% !important;
+  }
+  .cg-title { font-size: 1.2rem !important; }
+  [class*="st-key-home_card_"] div.stButton > button[kind="secondary"] { min-height: 64px !important; }
+  [data-testid="stMetricValue"] { font-size: 1.5rem !important; }
+}
 </style>
 """
 
