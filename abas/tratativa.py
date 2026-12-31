@@ -353,23 +353,23 @@ def renderizar(aba_tratativa):
                                 texto_disp_equip += "\nTotal - 0 kg/h"
 
                             texto_final = f"""Contato: {contato}
-    Sobrenome ou departamento: {departamento}
-    Telefone: {telefone}
+Sobrenome ou departamento: {departamento}
+Telefone: {telefone}
 
-    Equipamentos de acordo com o contrato vigente? {texto_eq_contrato}
-    Representante 2 está correto? {texto_rep2}
-    Possui programação cadastrada? {texto_freq}
-    Consumo de acordo com o contrato vigente? Consumo previsto: {consumo_previsto} kg | Consumo médio: {consumo_real} kg
-    Laudo ART emitido? {linha_art} Central atende as normas? {texto_central_norma}
+Equipamentos de acordo com o contrato vigente? {texto_eq_contrato}
+Representante 2 está correto? {texto_rep2}
+Possui programação cadastrada? {texto_freq}
+Consumo de acordo com o contrato vigente? Consumo previsto: {consumo_previsto} kg | Consumo médio: {consumo_real} kg
+Laudo ART emitido? {linha_art} Central atende as normas? {texto_central_norma}
 
-    Quais equipamentos disponíveis no cliente?
-    {texto_disp_equip}
+Quais equipamentos disponíveis no cliente?
+{texto_disp_equip}
 
-    Indicação de novos negócios do cliente: {texto_negocios}
-    Cliente possui débitos? {texto_debitos}
-    Cliente está satisfeito com o atendimento da Consigaz? {texto_satisfacao}
+Indicação de novos negócios do cliente: {texto_negocios}
+Cliente possui débitos? {texto_debitos}
+Cliente está satisfeito com o atendimento da Consigaz? {texto_satisfacao}
 
-    Obs.: {observacoes}"""
+Obs.: {observacoes}"""
 
                             st.success("✅ Texto para o Sistema gerado com sucesso!")
                             st.text_area("Texto Gerado:", value=texto_final, height=350, key=f"txt_area_transf_{rc}")
