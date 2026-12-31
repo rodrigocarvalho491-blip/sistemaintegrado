@@ -63,11 +63,26 @@ def renderizar(aba_tratativa):
                 st.divider()
                 st.subheader("2. Informações Contratuais & Centrais")
                 
-                qtd_centrais_visita = st.number_input("Quantidade de Centrais no Cliente *", min_value=1, max_value=10, value=1, step=1, key=f"vis_qtd_centrais_{rc}")
+                col_qc, col_cil = st.columns([2, 3])
+                with col_cil:
+                    st.write("")
+                    tem_cilindros = st.checkbox("Cilindros (comodato de cilindros)", key=f"vis_tem_cil_{rc}",
+                                                help="Marque se o cliente tem cilindros em comodato. Com essa opção marcada, a quantidade de centrais pode ser 0.")
+                k_qtd_cent = f"vis_qtd_centrais_{rc}"
+                if not tem_cilindros and st.session_state.get(k_qtd_cent, 1) == 0:
+                    st.session_state[k_qtd_cent] = 1  # sem cilindros, o mínimo volta a ser 1 central
+                with col_qc:
+                    qtd_centrais_visita = st.number_input("Quantidade de Centrais no Cliente *", min_value=0 if tem_cilindros else 1, max_value=10, value=1, step=1, key=k_qtd_cent)
+                desc_cilindros = ""
+                if tem_cilindros:
+                    desc_cilindros = st.text_input("Cilindros: quantidade e modelo *", placeholder="Ex: 04 P20 + 02 P45", key=f"vis_desc_cil_{rc}")
                 st.write("")
 
                 eq_dict_visita = {}
-                if qtd_centrais_visita == 1:
+                eq_contrato = None
+                if qtd_centrais_visita == 0:
+                    st.info("Cliente sem central: comodato somente de cilindros.")
+                elif qtd_centrais_visita == 1:
                     col_eq_c1, col_eq_c2 = st.columns(2)
                     with col_eq_c1:
                         eq_contrato = st.radio("Equipamentos de acordo com contrato? *", ["Sim", "Não"], horizontal=True, index=None, key=f"eq_cont_{rc}")
@@ -115,11 +130,14 @@ def renderizar(aba_tratativa):
                         desc_debitos = st.text_input("Detalhes dos Débitos", key=f"desc_deb_{rc}")
 
                 s2_l5_c1, s2_l5_c2 = st.columns(2)
-                with s2_l5_c1: central_norma = st.radio("Central atende as normas? *", ["Sim", "Não"], horizontal=True, index=None, key=f"central_norma_{rc}")
-                with s2_l5_c2:
-                    desc_central_norma = ""
-                    if central_norma == "Não":
-                        desc_central_norma = st.text_input("Motivo Central fora de norma", key=f"desc_norma_{rc}")
+                desc_central_norma = ""
+                if qtd_centrais_visita == 0:
+                    central_norma = "Não se aplica"
+                else:
+                    with s2_l5_c1: central_norma = st.radio("Central atende as normas? *", ["Sim", "Não"], horizontal=True, index=None, key=f"central_norma_{rc}")
+                    with s2_l5_c2:
+                        if central_norma == "Não":
+                            desc_central_norma = st.text_input("Motivo Central fora de norma", key=f"desc_norma_{rc}")
 
                 s2_l6_c1, s2_l6_c2 = st.columns(2)
                 with s2_l6_c1: rep2_correto = st.radio("Representante 2 está correto? *", ["Sim", "Não"], horizontal=True, index=None, key=f"rep2_{rc}")
@@ -291,6 +309,8 @@ def renderizar(aba_tratativa):
                     if st.button("📝 Gerar Texto para Sistema", type="primary"):
                         if tipo_condominio and not cond_uso:
                             st.error("⚠️ Condomínio: selecione a Utilização (Somente fogão ou Fogão + aquecedor) para gerar o texto.")
+                        elif tem_cilindros and not desc_cilindros.strip():
+                            st.error("⚠️ Cilindros: informe a quantidade e o modelo dos cilindros para gerar o texto.")
                         else:
                             linha_art = "( ) Sim ( ) Não"
                             if possui_art == "Sim":
@@ -298,7 +318,9 @@ def renderizar(aba_tratativa):
                             elif possui_art == "Não":
                                 linha_art = f"( ) Sim (x) Não {desc_art.strip()}"
 
-                            if qtd_centrais_visita == 1:
+                            if qtd_centrais_visita == 0:
+                                texto_eq_contrato = "Não se aplica (cliente sem central, somente cilindros)"
+                            elif qtd_centrais_visita == 1:
                                 desc_eq_val = eq_dict_visita.get(1, "").strip()
                                 texto_eq_contrato = f"{eq_contrato or ''}. {desc_eq_val}".strip()
                             else:
@@ -352,12 +374,13 @@ def renderizar(aba_tratativa):
                             elif tipo_comercio:
                                 texto_disp_equip += "\nTotal - 0 kg/h"
 
+                            linha_cilindros = f"Cilindros em comodato (quantidade e modelo): {desc_cilindros.strip()}\n" if tem_cilindros else ""
                             texto_final = f"""Contato: {contato}
 Sobrenome ou departamento: {departamento}
 Telefone: {telefone}
 
 Equipamentos de acordo com o contrato vigente? {texto_eq_contrato}
-Representante 2 está correto? {texto_rep2}
+{linha_cilindros}Representante 2 está correto? {texto_rep2}
 Possui programação cadastrada? {texto_freq}
 Consumo de acordo com o contrato vigente? Consumo previsto: {consumo_previsto} kg | Consumo médio: {consumo_real} kg
 Laudo ART emitido? {linha_art} Central atende as normas? {texto_central_norma}
