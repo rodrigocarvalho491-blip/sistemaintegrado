@@ -129,70 +129,99 @@ def renderizar(aba_tratativa):
                         desc_rep2 = st.text_input("Nº OC de Regularização", key=f"desc_rep2_{rc}")
 
                 st.divider()
-                st.subheader("3. Equipamentos Disponíveis no Cliente (Cálculo de Vazão)")
-                
-                opcoes_centrais_list = [f"Central {i:02d}" for i in range(1, int(qtd_centrais_visita) + 1)] if qtd_centrais_visita > 1 else ["Central"]
-                
-                c_cent_sel, c_qtd_eq, c_nome_eq, c_vaz_eq, c_btn_eq = st.columns([2, 1, 3, 2, 1])
-                with c_cent_sel:
-                    central_dest = st.selectbox("Central", opcoes_centrais_list, key=f"sel_cent_dest_{rc}")
-                with c_qtd_eq:
-                    qtd_eq_add = st.number_input("Qtd", min_value=1, value=1, step=1, key=f"qtd_eq_add_{rc}")
-                with c_nome_eq:
-                    nome_eq_add = st.text_input("Equipamento", placeholder="Ex: Forno Industrial", key=f"nome_eq_add_{rc}")
-                with c_vaz_eq:
-                    vazao_eq_add = st.text_input("Vazão Unit. (kg/h)", placeholder="Ex: 1,6 ou 0,5", key=f"vazao_eq_add_{rc}")
-                with c_btn_eq:
-                    st.write(""); st.write("")
-                    if st.button("➕ Add", key=f"btn_add_eq_vis_{rc}"):
-                        if nome_eq_add.strip() and vazao_eq_add.strip():
-                            try:
-                                v_unit = float(vazao_eq_add.replace(",", ".").lower().replace("kg/h", "").strip())
-                                q_num = int(qtd_eq_add)
-                                v_tot_item = v_unit * q_num
-                                
-                                st.session_state.equipamentos.append({
-                                    "central": central_dest,
-                                    "qtd": q_num,
-                                    "nome": nome_eq_add.strip().title(),
-                                    "vazao_unit": v_unit,
-                                    "vazao_total": v_tot_item
-                                })
-                                st.success("Adicionado!")
-                                st.rerun()
-                            except ValueError:
-                                st.error("Digite um valor numérico para a vazão.")
-                        else:
-                            st.warning("Preencha o nome e vazão.")
+                st.subheader("3. Equipamentos Disponíveis no Cliente")
 
-                if st.session_state.equipamentos:
-                    st.write("")
-                    st.markdown("**Lista de Equipamentos Cadastrados:**")
-                    
-                    centrais_unicas = sorted(list(set([e["central"] for e in st.session_state.equipamentos])))
-                    vazao_geral_todas = 0.0
+                st.markdown("**Tipo de cliente** (marque uma ou mais opções):")
+                t1, t2, t3 = st.columns(3)
+                with t1: tipo_comercio = st.checkbox("Comércio/Serviço", key=f"tipo_com_{rc}")
+                with t2: tipo_industria = st.checkbox("Indústria", key=f"tipo_ind_{rc}")
+                with t3: tipo_condominio = st.checkbox("Condomínio", key=f"tipo_cond_{rc}")
 
-                    for c_nome in centrais_unicas:
-                        st.markdown(f"🔹 **{c_nome.upper()}**")
-                        vazao_c = 0.0
-                        for idx, item in enumerate(st.session_state.equipamentos):
-                            if item["central"] == c_nome:
-                                vazao_c += item["vazao_total"]
-                                vazao_geral_todas += item["vazao_total"]
+                # Condomínio: sem cálculo de vazão; informa pontos e uso
+                cond_aps = cond_comum = 0
+                cond_uso = None
+                if tipo_condominio:
+                    st.markdown("🏢 **Condomínio**")
+                    cc1, cc2, cc3 = st.columns(3)
+                    with cc1: cond_aps = st.number_input("Qtd de apartamentos", min_value=0, value=0, step=1, key=f"cond_aps_{rc}")
+                    with cc2: cond_comum = st.number_input("Pontos de consumo comum", min_value=0, value=0, step=1, key=f"cond_comum_{rc}")
+                    with cc3:
+                        st.metric("Total de pontos", int(cond_aps) + int(cond_comum))
+                    cond_uso = st.radio("Utilização", ["Somente fogão", "Fogão + aquecedor"], horizontal=True, index=None, key=f"cond_uso_{rc}")
+
+                # Indústria: cilindros P20 de empilhadeiras (e, se houver, também equipamentos com vazão)
+                ind_empilhadeiras = 0
+                if tipo_industria:
+                    st.markdown("🏭 **Indústria**")
+                    ind_empilhadeiras = st.number_input("Qtd de empilhadeiras (cilindros P20)", min_value=0, value=0, step=1, key=f"ind_emp_{rc}")
+
+                usa_vazao = bool(tipo_comercio or tipo_industria)
+                if usa_vazao:
+                    st.markdown("🔥 **Equipamentos para cálculo de vazão**")
+
+                if usa_vazao:
+                    opcoes_centrais_list = [f"Central {i:02d}" for i in range(1, int(qtd_centrais_visita) + 1)] if qtd_centrais_visita > 1 else ["Central"]
+                
+                    c_cent_sel, c_qtd_eq, c_nome_eq, c_vaz_eq, c_btn_eq = st.columns([2, 1, 3, 2, 1])
+                    with c_cent_sel:
+                        central_dest = st.selectbox("Central", opcoes_centrais_list, key=f"sel_cent_dest_{rc}")
+                    with c_qtd_eq:
+                        qtd_eq_add = st.number_input("Qtd", min_value=1, value=1, step=1, key=f"qtd_eq_add_{rc}")
+                    with c_nome_eq:
+                        nome_eq_add = st.text_input("Equipamento", placeholder="Ex: Forno Industrial", key=f"nome_eq_add_{rc}")
+                    with c_vaz_eq:
+                        vazao_eq_add = st.text_input("Vazão Unit. (kg/h)", placeholder="Ex: 1,6 ou 0,5", key=f"vazao_eq_add_{rc}")
+                    with c_btn_eq:
+                        st.write(""); st.write("")
+                        if st.button("➕ Add", key=f"btn_add_eq_vis_{rc}"):
+                            if nome_eq_add.strip() and vazao_eq_add.strip():
+                                try:
+                                    v_unit = float(vazao_eq_add.replace(",", ".").lower().replace("kg/h", "").strip())
+                                    q_num = int(qtd_eq_add)
+                                    v_tot_item = v_unit * q_num
                                 
-                                c_txt, c_del = st.columns([5, 1])
-                                v_unit_fmt = f"{item['vazao_unit']:.2f}".replace(".", ",").rstrip("0").rstrip(",")
-                                c_txt.text(f"• {item['qtd']:02d} {item['nome']} - {v_unit_fmt} kg/h")
-                                if c_del.button("❌", key=f"del_eq_{idx}_{rc}"):
-                                    st.session_state.equipamentos.pop(idx)
+                                    st.session_state.equipamentos.append({
+                                        "central": central_dest,
+                                        "qtd": q_num,
+                                        "nome": nome_eq_add.strip().title(),
+                                        "vazao_unit": v_unit,
+                                        "vazao_total": v_tot_item
+                                    })
+                                    st.success("Adicionado!")
                                     st.rerun()
-                        
-                        v_str_c = f"{vazao_c:.2f}".replace(".", ",").rstrip("0").rstrip(",")
-                        st.caption(f"Vazão Subtotal {c_nome}: {v_str_c} kg/h")
+                                except ValueError:
+                                    st.error("Digite um valor numérico para a vazão.")
+                            else:
+                                st.warning("Preencha o nome e vazão.")
+
+                    if st.session_state.equipamentos:
+                        st.write("")
+                        st.markdown("**Lista de Equipamentos Cadastrados:**")
                     
-                    st.write("")
-                    v_str_geral = f"{vazao_geral_todas:.2f}".replace(".", ",").rstrip("0").rstrip(",")
-                    st.markdown(f"🔥 **Total - {v_str_geral} kg/h**")
+                        centrais_unicas = sorted(list(set([e["central"] for e in st.session_state.equipamentos])))
+                        vazao_geral_todas = 0.0
+
+                        for c_nome in centrais_unicas:
+                            st.markdown(f"🔹 **{c_nome.upper()}**")
+                            vazao_c = 0.0
+                            for idx, item in enumerate(st.session_state.equipamentos):
+                                if item["central"] == c_nome:
+                                    vazao_c += item["vazao_total"]
+                                    vazao_geral_todas += item["vazao_total"]
+                                
+                                    c_txt, c_del = st.columns([5, 1])
+                                    v_unit_fmt = f"{item['vazao_unit']:.2f}".replace(".", ",").rstrip("0").rstrip(",")
+                                    c_txt.text(f"• {item['qtd']:02d} {item['nome']} - {v_unit_fmt} kg/h")
+                                    if c_del.button("❌", key=f"del_eq_{idx}_{rc}"):
+                                        st.session_state.equipamentos.pop(idx)
+                                        st.rerun()
+                        
+                            v_str_c = f"{vazao_c:.2f}".replace(".", ",").rstrip("0").rstrip(",")
+                            st.caption(f"Vazão Subtotal {c_nome}: {v_str_c} kg/h")
+                    
+                        st.write("")
+                        v_str_geral = f"{vazao_geral_todas:.2f}".replace(".", ",").rstrip("0").rstrip(",")
+                        st.markdown(f"🔥 **Total - {v_str_geral} kg/h**")
 
                 st.divider()
                 st.subheader("4. Novos Negócios & Satisfação")
@@ -260,78 +289,91 @@ def renderizar(aba_tratativa):
                 col_b1, col_b2 = st.columns(2)
                 with col_b1:
                     if st.button("📝 Gerar Texto para Sistema", type="primary"):
-                        linha_art = "( ) Sim ( ) Não"
-                        if possui_art == "Sim":
-                            linha_art = f"(x) Sim ( ) Não {desc_art.strip()}"
-                        elif possui_art == "Não":
-                            linha_art = f"( ) Sim (x) Não {desc_art.strip()}"
-
-                        if qtd_centrais_visita == 1:
-                            desc_eq_val = eq_dict_visita.get(1, "").strip()
-                            texto_eq_contrato = f"{eq_contrato or ''}. {desc_eq_val}".strip()
+                        if tipo_condominio and not cond_uso:
+                            st.error("⚠️ Condomínio: selecione a Utilização (Somente fogão ou Fogão + aquecedor) para gerar o texto.")
                         else:
-                            linhas_eq_contr = [f"[Equipamentos Central {i:02d}: {eq_dict_visita.get(i, '').strip()}]" for i in range(1, int(qtd_centrais_visita) + 1)]
-                            texto_eq_contrato = f"{eq_contrato or ''}. " + " ".join(linhas_eq_contr)
+                            linha_art = "( ) Sim ( ) Não"
+                            if possui_art == "Sim":
+                                linha_art = f"(x) Sim ( ) Não {desc_art.strip()}"
+                            elif possui_art == "Não":
+                                linha_art = f"( ) Sim (x) Não {desc_art.strip()}"
 
-                        texto_rep2 = f"{rep2_correto or ''}" + (f" - {desc_rep2.strip()}" if rep2_correto == "Não" and desc_rep2.strip() else "")
-                        texto_freq = f"{tem_freq or ''}" + (f" - {desc_freq.strip()}" if desc_freq.strip() else "")
-                        texto_debitos = f"{possui_debitos or ''}" + (f" - {desc_debitos.strip()}" if possui_debitos == "Sim" and desc_debitos.strip() else "")
-                        texto_central_norma = f"{central_norma or ''}" + (f" - {desc_central_norma.strip()}" if central_norma == "Não" and desc_central_norma.strip() else "")
-                        texto_negocios = f"{indica_negocios or ''}" + (f" - {desc_negocios.strip()}" if indica_negocios == "Sim" and desc_negocios.strip() else "")
-                        texto_satisfacao = f"{cliente_satisfeito or ''}" + (f", {desc_satisfacao.strip()}" if desc_satisfacao.strip() else "")
+                            if qtd_centrais_visita == 1:
+                                desc_eq_val = eq_dict_visita.get(1, "").strip()
+                                texto_eq_contrato = f"{eq_contrato or ''}. {desc_eq_val}".strip()
+                            else:
+                                linhas_eq_contr = [f"[Equipamentos Central {i:02d}: {eq_dict_visita.get(i, '').strip()}]" for i in range(1, int(qtd_centrais_visita) + 1)]
+                                texto_eq_contrato = f"{eq_contrato or ''}. " + " ".join(linhas_eq_contr)
 
-                        texto_disp_equip = ""
-                        if st.session_state.equipamentos:
-                            centrais_cad = sorted(list(set([e["central"] for e in st.session_state.equipamentos])))
-                            tot_vazao_geral = 0.0
+                            texto_rep2 = f"{rep2_correto or ''}" + (f" - {desc_rep2.strip()}" if rep2_correto == "Não" and desc_rep2.strip() else "")
+                            texto_freq = f"{tem_freq or ''}" + (f" - {desc_freq.strip()}" if desc_freq.strip() else "")
+                            texto_debitos = f"{possui_debitos or ''}" + (f" - {desc_debitos.strip()}" if possui_debitos == "Sim" and desc_debitos.strip() else "")
+                            texto_central_norma = f"{central_norma or ''}" + (f" - {desc_central_norma.strip()}" if central_norma == "Não" and desc_central_norma.strip() else "")
+                            texto_negocios = f"{indica_negocios or ''}" + (f" - {desc_negocios.strip()}" if indica_negocios == "Sim" and desc_negocios.strip() else "")
+                            texto_satisfacao = f"{cliente_satisfeito or ''}" + (f", {desc_satisfacao.strip()}" if desc_satisfacao.strip() else "")
+
+                            texto_disp_equip = ""
+                            if tipo_condominio:
+                                _tot_pts = int(cond_aps) + int(cond_comum)
+                                texto_disp_equip += "\n[CONDOMÍNIO]\n"
+                                texto_disp_equip += f"Apartamentos: {int(cond_aps)}\n"
+                                texto_disp_equip += f"Pontos de consumo comum: {int(cond_comum)}\n"
+                                texto_disp_equip += f"Total de pontos: {_tot_pts}\n"
+                                texto_disp_equip += f"Utilização: {cond_uso or 'não informado'}\n"
+                            if tipo_industria:
+                                texto_disp_equip += "\n[INDÚSTRIA]\n"
+                                texto_disp_equip += f"Empilhadeiras (cilindros P20): {int(ind_empilhadeiras)}\n"
+                            if usa_vazao and st.session_state.equipamentos:
+                                centrais_cad = sorted(list(set([e["central"] for e in st.session_state.equipamentos])))
+                                tot_vazao_geral = 0.0
                             
-                            for c_n in centrais_cad:
-                                if qtd_centrais_visita > 1:
-                                    texto_disp_equip += f"\n[{c_n.upper()}]\n"
-                                else:
-                                    texto_disp_equip += "\n[CENTRAL]\n"
+                                for c_n in centrais_cad:
+                                    if qtd_centrais_visita > 1:
+                                        texto_disp_equip += f"\n[{c_n.upper()}]\n"
+                                    else:
+                                        texto_disp_equip += "\n[CENTRAL]\n"
 
-                                vazao_c_sum = 0.0
-                                for item in st.session_state.equipamentos:
-                                    if item["central"] == c_n:
-                                        v_unit_fmt = f"{item['vazao_unit']:.2f}".replace(".", ",").rstrip("0").rstrip(",")
-                                        texto_disp_equip += f"{item['qtd']:02d} {item['nome']} - {v_unit_fmt} kg/h\n"
-                                        vazao_c_sum += item["vazao_total"]
-                                        tot_vazao_geral += item["vazao_total"]
+                                    vazao_c_sum = 0.0
+                                    for item in st.session_state.equipamentos:
+                                        if item["central"] == c_n:
+                                            v_unit_fmt = f"{item['vazao_unit']:.2f}".replace(".", ",").rstrip("0").rstrip(",")
+                                            texto_disp_equip += f"{item['qtd']:02d} {item['nome']} - {v_unit_fmt} kg/h\n"
+                                            vazao_c_sum += item["vazao_total"]
+                                            tot_vazao_geral += item["vazao_total"]
                                 
-                                v_c_sum_fmt = f"{vazao_c_sum:.2f}".replace(".", ",").rstrip("0").rstrip(",")
-                                if qtd_centrais_visita > 1:
-                                    texto_disp_equip += f"Vazão Subtotal {c_n}: {v_c_sum_fmt} kg/h\n"
-                                else:
-                                    texto_disp_equip += f"Vazão Subtotal Central: {v_c_sum_fmt} kg/h\n"
+                                    v_c_sum_fmt = f"{vazao_c_sum:.2f}".replace(".", ",").rstrip("0").rstrip(",")
+                                    if qtd_centrais_visita > 1:
+                                        texto_disp_equip += f"Vazão Subtotal {c_n}: {v_c_sum_fmt} kg/h\n"
+                                    else:
+                                        texto_disp_equip += f"Vazão Subtotal Central: {v_c_sum_fmt} kg/h\n"
                             
-                            tot_g_fmt = f"{tot_vazao_geral:.2f}".replace(".", ",").rstrip("0").rstrip(",")
-                            texto_disp_equip += f"\nTotal - {tot_g_fmt} kg/h"
-                        else:
-                            texto_disp_equip = "\nTotal - 0 kg/h"
+                                tot_g_fmt = f"{tot_vazao_geral:.2f}".replace(".", ",").rstrip("0").rstrip(",")
+                                texto_disp_equip += f"\nTotal - {tot_g_fmt} kg/h"
+                            elif tipo_comercio:
+                                texto_disp_equip += "\nTotal - 0 kg/h"
 
-                        texto_final = f"""Contato: {contato}
-Sobrenome ou departamento: {departamento}
-Telefone: {telefone}
+                            texto_final = f"""Contato: {contato}
+    Sobrenome ou departamento: {departamento}
+    Telefone: {telefone}
 
-Equipamentos de acordo com o contrato vigente? {texto_eq_contrato}
-Representante 2 está correto? {texto_rep2}
-Possui programação cadastrada? {texto_freq}
-Consumo de acordo com o contrato vigente? Consumo previsto: {consumo_previsto} kg | Consumo médio: {consumo_real} kg
-Laudo ART emitido? {linha_art} Central atende as normas? {texto_central_norma}
+    Equipamentos de acordo com o contrato vigente? {texto_eq_contrato}
+    Representante 2 está correto? {texto_rep2}
+    Possui programação cadastrada? {texto_freq}
+    Consumo de acordo com o contrato vigente? Consumo previsto: {consumo_previsto} kg | Consumo médio: {consumo_real} kg
+    Laudo ART emitido? {linha_art} Central atende as normas? {texto_central_norma}
 
-Quais equipamentos disponíveis no cliente?
-{texto_disp_equip}
+    Quais equipamentos disponíveis no cliente?
+    {texto_disp_equip}
 
-Indicação de novos negócios do cliente: {texto_negocios}
-Cliente possui débitos? {texto_debitos}
-Cliente está satisfeito com o atendimento da Consigaz? {texto_satisfacao}
+    Indicação de novos negócios do cliente: {texto_negocios}
+    Cliente possui débitos? {texto_debitos}
+    Cliente está satisfeito com o atendimento da Consigaz? {texto_satisfacao}
 
-Obs.: {observacoes}"""
+    Obs.: {observacoes}"""
 
-                        st.success("✅ Texto para o Sistema gerado com sucesso!")
-                        st.text_area("Texto Gerado:", value=texto_final, height=350, key=f"txt_area_transf_{rc}")
-                        botao_copiar_customizado(texto_final, "transf_txt")
+                            st.success("✅ Texto para o Sistema gerado com sucesso!")
+                            st.text_area("Texto Gerado:", value=texto_final, height=350, key=f"txt_area_transf_{rc}")
+                            botao_copiar_customizado(texto_final, "transf_txt")
 
                 with col_b2:
                     if st.button("📄 Gerar PDF do Relatório Fotográfico"):
@@ -386,12 +428,29 @@ Obs.: {observacoes}"""
                                                 except OSError:
                                                     pass
 
-                            if st.session_state.equipamentos:
+                            _pdf_tem_vazao = bool(usa_vazao and st.session_state.equipamentos)
+                            if _pdf_tem_vazao or tipo_condominio or tipo_industria:
                                 pdf.add_page()
                                 pdf.set_font("Arial", "B", 11)
                                 pdf.cell(0, 6, "EQUIPAMENTOS DISPONÍVEIS NO CLIENTE", ln=1, align="L")
                                 pdf.ln(4)
-                                
+                                if tipo_condominio:
+                                    pdf.set_font("Arial", "B", 10)
+                                    pdf.cell(0, 6, "CONDOMÍNIO", ln=1, align="L")
+                                    pdf.set_font("Arial", "", 10)
+                                    pdf.cell(0, 6, f"Apartamentos: {int(cond_aps)}", ln=1)
+                                    pdf.cell(0, 6, f"Pontos de consumo comum: {int(cond_comum)}", ln=1)
+                                    pdf.cell(0, 6, f"Total de pontos: {int(cond_aps) + int(cond_comum)}", ln=1)
+                                    pdf.cell(0, 6, f"Utilização: {cond_uso or 'não informado'}", ln=1)
+                                    pdf.ln(4)
+                                if tipo_industria:
+                                    pdf.set_font("Arial", "B", 10)
+                                    pdf.cell(0, 6, "INDÚSTRIA", ln=1, align="L")
+                                    pdf.set_font("Arial", "", 10)
+                                    pdf.cell(0, 6, f"Empilhadeiras (cilindros P20): {int(ind_empilhadeiras)}", ln=1)
+                                    pdf.ln(4)
+                            if _pdf_tem_vazao:
+
                                 centrais_cad = sorted(list(set([e["central"] for e in st.session_state.equipamentos])))
                                 tot_pdf_geral = 0.0
 
