@@ -6,7 +6,7 @@ from datetime import datetime
 from supabase import Client, create_client
 
 from core.comodato import _anexar_comodato_obs, _extrair_comodato_obs
-from core.observacoes import _anexar_metadados_obs, _extrair_metadados_obs
+from core.observacoes import _anexar_ci_obs, _anexar_metadados_obs, _extrair_ci_obs, _extrair_metadados_obs
 
 
 def _criar_cliente_supabase(url, key):
@@ -182,6 +182,8 @@ def _processar_rows_acompanhamento(rows):
     for row in (rows or []):
         obs_sem_comodato, comodato_obs = _extrair_comodato_obs(row.get("observacoes", ""))
         row["comodato"] = comodato_obs
+        obs_sem_comodato, ci_obs = _extrair_ci_obs(obs_sem_comodato)
+        row["ci"] = ci_obs
         obs_limpa, com_obs, val_obs, cid_obs = _extrair_metadados_obs(obs_sem_comodato)
         row["observacoes"] = obs_limpa
 
@@ -231,11 +233,13 @@ def carregar_acompanhamento_usuarios(usuarios_lista, tipo):
             return {}
 
 
-def salvar_acompanhamento(id_reg, usuario, tipo, codigo_cliente, nome_cliente, status, ano, mes, observacoes="", vigencia="", valor_proposta="", comissao="", cidade="", comodato=""):
+def salvar_acompanhamento(id_reg, usuario, tipo, codigo_cliente, nome_cliente, status, ano, mes, observacoes="", vigencia="", valor_proposta="", comissao="", cidade="", comodato="", ci=""):
     data_mod = datetime.now().strftime("%d/%m/%Y %H:%M")
     obs_limpa, _, _, _ = _extrair_metadados_obs(observacoes)
     obs_limpa, _ = _extrair_comodato_obs(obs_limpa)
     obs_limpa = _anexar_comodato_obs(obs_limpa, comodato)
+    obs_limpa, _ = _extrair_ci_obs(obs_limpa)
+    obs_limpa = _anexar_ci_obs(obs_limpa, ci)
     com_clean = str(comissao or "").strip()
     val_clean = str(valor_proposta or "").strip()
     cid_clean = str(cidade or "").strip()
