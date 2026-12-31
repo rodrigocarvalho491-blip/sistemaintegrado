@@ -30,4 +30,4 @@ def renderizar(aba_reativacao):
             "Pago": "#22C55E",
             "Cancelamento": "#EF4444"
         }
-        renderizar_painel_comodato("reativacao", status_reativacao, cores_reativacao, hex_reativacao, "Comodato")
+        renderizar_painel_comodato("reativacao", status_reativacao, cores_reativacao, hex_reativacao, "Comodato", ci_status="C.I. Lançada")
