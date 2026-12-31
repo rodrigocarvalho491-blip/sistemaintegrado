@@ -9,6 +9,7 @@ from componentes.kanban_html import renderizar_kanban_interativo_html
 from componentes.resumo_supervisor import renderizar_resumo_supervisor_usuarios
 from core.comodato import CATALOGO_COMODATO, calcular_volume_kg, formatar_kg, parse_comodato, resumo_comodato, serializar_comodato
 from core.db import apagar_acompanhamento, carregar_acompanhamento, carregar_acompanhamento_usuarios, carregar_banco_usuarios, salvar_acompanhamento
+from core.observacoes import formatar_ci
 from core.tema import renderizar_legenda_status
 
 
@@ -67,7 +68,8 @@ def _limpar_estado_edicao_comodato(tipo_acompanhamento, id_reg):
 
 
 # --- PAINEL KANBAN: REATIVAÇÃO DE CLIENTES E CONSUMO EXTRA ---
-def renderizar_painel_comodato(tipo_acompanhamento, lista_status, dict_cores, dict_hex, rotulo_comodato="Comodato"):
+def renderizar_painel_comodato(tipo_acompanhamento, lista_status, dict_cores, dict_hex, rotulo_comodato="Comodato", ci_status=None):
+    """ci_status: nome do status que pede o Nº da C.I. (ex.: "C.I. Lançada"). None = a aba não usa C.I."""
     usuario = st.session_state.usuario_atual
     is_supervisor = bool(st.session_state.get("e_supervisor", False))
 
@@ -135,7 +137,8 @@ def renderizar_painel_comodato(tipo_acompanhamento, lista_status, dict_cores, di
             int(ov.get("mes", reg["mes"])),
             reg.get("observacoes", ""),
             "", "", "", "",
-            comodato=ov.get("comodato", reg.get("comodato", ""))
+            comodato=ov.get("comodato", reg.get("comodato", "")),
+            ci=ov.get("ci", reg.get("ci", ""))
         )
 
     if bridge_raw:
@@ -159,8 +162,13 @@ def renderizar_painel_comodato(tipo_acompanhamento, lista_status, dict_cores, di
                 elif action == "change_status" and target_id in dados_todos_padrao:
                     novo_status = evt.get("status")
                     reg_atual = dados_todos_padrao[target_id]
-                    if novo_status in lista_status and reg_atual.get("status") != novo_status:
-                        if _salvar_reg(reg_atual, status=novo_status):
+                    ci_evt = formatar_ci(evt.get("ci", "")) if (ci_status and "ci" in evt) else None
+                    mudou_ci = (ci_evt is not None and ci_evt != str(reg_atual.get("ci", "") or ""))
+                    if novo_status in lista_status and (reg_atual.get("status") != novo_status or mudou_ci):
+                        ov_status = {"status": novo_status}
+                        if ci_evt is not None:
+                            ov_status["ci"] = ci_evt
+                        if _salvar_reg(reg_atual, **ov_status):
                             if st.session_state[key_edit_id] == target_id:
                                 st.session_state[f"ed_st_{tipo_acompanhamento}_{target_id}"] = novo_status
                             st.rerun()
@@ -180,6 +188,7 @@ def renderizar_painel_comodato(tipo_acompanhamento, lista_status, dict_cores, di
                         idx_ms_orig = int(d_curr["mes"]) - 1 if 1 <= int(d_curr["mes"]) <= 12 else 0
                         val_ms = st.session_state.get(f"ed_ms_{tipo_acompanhamento}_{curr_edit}", meses_nomes[idx_ms_orig])
                         val_com = _comodato_do_estado(f"ed_com_{tipo_acompanhamento}_{curr_edit}", d_curr.get("comodato", ""))
+                        val_ci = formatar_ci(st.session_state.get(f"ed_ci_{tipo_acompanhamento}_{curr_edit}", d_curr.get("ci", "")))
 
                         houve_alteracao = (
                             str(val_cod).strip() != str(d_curr["codigo_cliente"]).strip()
@@ -188,6 +197,7 @@ def renderizar_painel_comodato(tipo_acompanhamento, lista_status, dict_cores, di
                             or int(val_ano) != int(d_curr["ano"])
                             or (meses_nomes.index(val_ms) + 1) != int(d_curr["mes"])
                             or val_com != serializar_comodato(parse_comodato(d_curr.get("comodato", "")))
+                            or (bool(ci_status) and val_ci != str(d_curr.get("ci", "") or ""))
                         )
 
                         if houve_alteracao:
@@ -258,6 +268,7 @@ def renderizar_painel_comodato(tipo_acompanhamento, lista_status, dict_cores, di
                     idx_ms_cur = int(d_edit["mes"]) - 1 if 1 <= int(d_edit["mes"]) <= 12 else 0
                     ed_ms_cur = st.session_state.get(f"ed_ms_{tipo_acompanhamento}_{id_editando}", meses_nomes[idx_ms_cur])
                     ed_com_cur = _comodato_do_estado(f"ed_com_{tipo_acompanhamento}_{id_editando}", d_edit.get("comodato", ""))
+                    ed_ci_cur = formatar_ci(st.session_state.get(f"ed_ci_{tipo_acompanhamento}_{id_editando}", d_edit.get("ci", "")))
 
                     if not ed_com_cur:
                         st.warning(f"⚠️ Informe a quantidade de ao menos um item de {rotulo_comodato.lower()} antes de salvar.")
@@ -265,7 +276,7 @@ def renderizar_painel_comodato(tipo_acompanhamento, lista_status, dict_cores, di
                         d_edit,
                         codigo=ed_cod_cur, nome=ed_nom_cur, status=ed_st_cur,
                         ano=ed_ano_cur, mes=meses_nomes.index(ed_ms_cur) + 1,
-                        comodato=ed_com_cur
+                        comodato=ed_com_cur, ci=ed_ci_cur
                     ):
                         st.session_state[key_edit_id] = pending_id
                         st.session_state[key_pending_id] = None
@@ -303,6 +314,11 @@ def renderizar_painel_comodato(tipo_acompanhamento, lista_status, dict_cores, di
                     ed_ano = st.selectbox("Ano", anos_ed_opcoes, index=idx_ano_ed, key=f"ed_ano_{tipo_acompanhamento}_{id_editando}")
                 with c5:
                     ed_mes = st.selectbox("Mês", meses_nomes, index=idx_ms, key=f"ed_ms_{tipo_acompanhamento}_{id_editando}")
+                ed_ci = d_edit.get("ci", "")
+                if ci_status and ed_status == ci_status:
+                    with _c6:
+                        ed_ci = st.text_input("🧾 Nº da C.I.", value=d_edit.get("ci", ""), placeholder="000.000.000",
+                                              key=f"ed_ci_{tipo_acompanhamento}_{id_editando}")
 
                 ed_com_str, _ed_vol = _widget_comodato(
                     f"ed_com_{tipo_acompanhamento}_{id_editando}",
@@ -320,7 +336,7 @@ def renderizar_painel_comodato(tipo_acompanhamento, lista_status, dict_cores, di
                         d_edit,
                         codigo=ed_cod, nome=ed_nome, status=ed_status,
                         ano=ed_ano, mes=meses_nomes.index(ed_mes) + 1,
-                        comodato=ed_com_str
+                        comodato=ed_com_str, ci=formatar_ci(ed_ci)
                     ):
                         st.session_state[key_edit_id] = None
                         st.session_state[key_pending_id] = None
@@ -418,6 +434,7 @@ def renderizar_painel_comodato(tipo_acompanhamento, lista_status, dict_cores, di
                     "usuario": str(d.get('usuario', '') or '').strip() if is_supervisor else "",
                     "volume_kg": calcular_volume_kg(com_reg),
                     "comodato_resumo": resumo_comodato(com_reg),
+                    "ci": str(d.get('ci', '') or ''),
                 })
 
         for m in range(1, 13):
@@ -437,7 +454,8 @@ def renderizar_painel_comodato(tipo_acompanhamento, lista_status, dict_cores, di
             pending_target_id=pending_id,
             lista_status=lista_status,
             dict_cores=dict_cores,
-            dict_hex=dict_hex
+            dict_hex=dict_hex,
+            ci_status=ci_status
         )
 
         renderizar_consolidado_comodato(dados, ano_selecionado, lista_status, dict_cores, tipo_acompanhamento)

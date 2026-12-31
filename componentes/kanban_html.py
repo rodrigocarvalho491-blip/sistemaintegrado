@@ -6,17 +6,19 @@ import streamlit.components.v1 as components
 
 from core.comodato import TIPOS_COMODATO, formatar_kg
 from core.formatacao import formatar_moeda_brl, parse_valor_moeda
+from core.observacoes import formatar_ci
 from core.tema import EMOJI_PARA_HEX
 
 
 # --- COMPONENTE INTERATIVO DE QUADRO KANBAN COM DRAG & DROP, MENU DE CONTEXTO E ALTURA DINÂMICA ---
-def renderizar_kanban_interativo_html(tipo_acompanhamento, cards_por_mes, meses_nomes, id_editando, pending_target_id, lista_status=None, dict_cores=None, dict_hex=None):
+def renderizar_kanban_interativo_html(tipo_acompanhamento, cards_por_mes, meses_nomes, id_editando, pending_target_id, lista_status=None, dict_cores=None, dict_hex=None, ci_status=None):
     is_contrato = (tipo_acompanhamento == "contrato")
     is_prospect = (tipo_acompanhamento == "prospect")
     is_comodato = (tipo_acompanhamento in TIPOS_COMODATO)
     lista_status = lista_status or []
     dict_cores = dict_cores or {}
     dict_hex = dict_hex or {}
+    ci_status_json = json.dumps(ci_status or "", ensure_ascii=False)
     status_options_json = json.dumps(
         [{"status": s, "cor": dict_cores.get(s, "⚪")} for s in lista_status],
         ensure_ascii=False
@@ -81,10 +83,14 @@ def renderizar_kanban_interativo_html(tipo_acompanhamento, cards_por_mes, meses_
                 kg_txt = html_lib.escape(formatar_kg(item.get("volume_kg", 0) or 0))
                 partes_meta.insert(0, f'<div class="kb-card-meta kb-card-kg">⚖️ {kg_txt}</div>')
 
+            ci_card = formatar_ci(item.get("ci", "")) if (ci_status and st_atual == ci_status) else ""
+            if ci_card:
+                partes_meta.append(f'<div class="kb-card-meta kb-card-ci">🧾 C.I. {html_lib.escape(ci_card)}</div>')
+
             meta_div = f'<div class="kb-card-meta-group">{"".join(partes_meta)}</div>' if partes_meta else ""
 
             cards_html += f"""
-            <div class="kb-card {is_selected}" draggable="true" data-id="{cid}" data-status="{st_atual}"{card_attrs}
+            <div class="kb-card {is_selected}" draggable="true" data-id="{cid}" data-status="{st_atual}" data-ci="{html_lib.escape(str(item.get('ci', '') or ''), quote=True)}"{card_attrs}
                  ondragstart="handleDragStart(event, '{cid}')"
                  ondragend="handleDragEnd(event)"
                  onclick="handleCardClick(event, '{cid}')"
@@ -132,6 +138,8 @@ def renderizar_kanban_interativo_html(tipo_acompanhamento, cards_por_mes, meses_
         if tem_com:
             alt += 4 + 26
         if is_comodato:
+            alt += 4 + 23
+        if ci_status and str(item.get("status", "")) == ci_status and str(item.get("ci", "") or "").strip():
             alt += 4 + 23
         return alt
 
@@ -187,6 +195,61 @@ def renderizar_kanban_interativo_html(tipo_acompanhamento, cards_por_mes, meses_
                 grid-template-columns: repeat(1, minmax(0, 1fr));
             }}
         }}
+        .kb-card-ci {{
+            background: #EEF2FF;
+            border: 1px solid #C7D2FE;
+            color: #3730A3;
+            font-weight: 700;
+        }}
+        .kb-ci-pop {{
+            position: fixed;
+            display: none;
+            z-index: 10001;
+            width: 238px;
+            background: #FFFFFF;
+            border: 1px solid #CBD5E1;
+            border-radius: 12px;
+            box-shadow: 0 12px 28px rgba(15, 23, 42, 0.28);
+            padding: 10px 12px 12px 12px;
+        }}
+        .kb-ci-pop::before {{
+            content: "";
+            position: absolute;
+            top: -8px;
+            left: 22px;
+            border: 8px solid transparent;
+            border-top: 0;
+            border-bottom-color: #CBD5E1;
+        }}
+        .kb-ci-pop::after {{
+            content: "";
+            position: absolute;
+            top: -6px;
+            left: 23px;
+            border: 7px solid transparent;
+            border-top: 0;
+            border-bottom-color: #FFFFFF;
+        }}
+        .kb-ci-title {{ font-size: 12px; font-weight: 800; color: #0A2540; margin-bottom: 6px; }}
+        .kb-ci-input {{
+            width: 100%;
+            font-size: 16px;
+            font-weight: 700;
+            letter-spacing: 0.04em;
+            padding: 8px 10px;
+            border: 1.5px solid #94A3B8;
+            border-radius: 8px;
+            outline: none;
+            color: #0A2540;
+        }}
+        .kb-ci-input:focus {{ border-color: #0055A5; box-shadow: 0 0 0 3px rgba(0,85,165,0.15); }}
+        .kb-ci-btns {{ display: flex; gap: 6px; margin-top: 8px; }}
+        .kb-ci-btn {{
+            flex: 1; border: none; border-radius: 8px; padding: 8px 6px; cursor: pointer;
+            font-size: 12px; font-weight: 700;
+        }}
+        .kb-ci-ok {{ background: #0055A5; color: #FFFFFF; }}
+        .kb-ci-cancel {{ background: #E2E8F0; color: #334155; }}
         .kb-card {{
             -webkit-touch-callout: none;
             -webkit-user-select: none;
@@ -418,9 +481,18 @@ def renderizar_kanban_interativo_html(tipo_acompanhamento, cards_por_mes, meses_
             {colunas_html}
         </div>
         <div class="kb-ctx-menu" id="kb-ctx-menu"></div>
+        <div class="kb-ci-pop" id="kb-ci-pop">
+            <div class="kb-ci-title">🧾 Nº da C.I.</div>
+            <input class="kb-ci-input" id="kb-ci-input" type="text" inputmode="numeric" autocomplete="off" placeholder="000.000.000">
+            <div class="kb-ci-btns">
+                <button class="kb-ci-btn kb-ci-ok" id="kb-ci-ok" type="button">✓ Confirmar</button>
+                <button class="kb-ci-btn kb-ci-cancel" id="kb-ci-cancel" type="button">Cancelar</button>
+            </div>
+        </div>
         <div class="kb-saving-toast" id="kb-saving-toast">💾 Salvando alteração...</div>
         <script>
             const STATUS_OPTIONS = {status_options_json};
+            const CI_STATUS = {ci_status_json};
             let draggedId = null;
             let isDragging = false;
 
@@ -458,6 +530,69 @@ def renderizar_kanban_interativo_html(tipo_acompanhamento, cards_por_mes, meses_
                 const t = document.getElementById("kb-saving-toast");
                 if (t) t.style.display = "block";
             }}
+
+            function formatarCI(v) {{
+                let d = String(v || "").replace(/\\D/g, "").slice(0, 12);
+                const partes = [];
+                while (d.length > 3) {{ partes.unshift(d.slice(-3)); d = d.slice(0, -3); }}
+                if (d) partes.unshift(d);
+                return partes.join(".");
+            }}
+
+            let ciAlvo = null;
+            function fecharBalaoCI() {{
+                const pop = document.getElementById("kb-ci-pop");
+                if (pop) pop.style.display = "none";
+                ciAlvo = null;
+            }}
+            function abrirBalaoCI(id, status, x, y, atual) {{
+                const pop = document.getElementById("kb-ci-pop");
+                const inp = document.getElementById("kb-ci-input");
+                if (!pop || !inp) return;
+                ciAlvo = {{ id: id, status: status }};
+                inp.value = formatarCI(atual);
+                pop.style.visibility = "hidden";
+                pop.style.display = "block";
+                const pw = pop.offsetWidth || 238, ph = pop.offsetHeight || 130;
+                const winW = window.innerWidth || document.documentElement.clientWidth;
+                const winH = window.innerHeight || document.documentElement.clientHeight;
+                pop.style.left = Math.max(6, Math.min(x, winW - pw - 6)) + "px";
+                pop.style.top = Math.max(6, Math.min(y, winH - ph - 6)) + "px";
+                pop.style.visibility = "visible";
+                setTimeout(function() {{ inp.focus(); inp.select(); }}, 30);
+            }}
+            function confirmarBalaoCI() {{
+                if (!ciAlvo) return;
+                const inp = document.getElementById("kb-ci-input");
+                const alvo = ciAlvo;
+                fecharBalaoCI();
+                showSavingToast();
+                sendToStreamlit({{
+                    action: "change_status",
+                    id: alvo.id,
+                    status: alvo.status,
+                    ci: formatarCI(inp ? inp.value : ""),
+                    ts: Date.now()
+                }});
+            }}
+            (function() {{
+                const inp = document.getElementById("kb-ci-input");
+                const ok = document.getElementById("kb-ci-ok");
+                const cancel = document.getElementById("kb-ci-cancel");
+                const pop = document.getElementById("kb-ci-pop");
+                if (!inp) return;
+                inp.addEventListener("input", function() {{ inp.value = formatarCI(inp.value); }});
+                inp.addEventListener("keydown", function(e) {{
+                    if (e.key === "Enter") {{ e.preventDefault(); confirmarBalaoCI(); }}
+                    else if (e.key === "Escape") {{ e.preventDefault(); fecharBalaoCI(); }}
+                }});
+                ok.addEventListener("click", function(e) {{ e.stopPropagation(); confirmarBalaoCI(); }});
+                cancel.addEventListener("click", function(e) {{ e.stopPropagation(); fecharBalaoCI(); }});
+                pop.addEventListener("click", function(e) {{ e.stopPropagation(); }});
+                document.addEventListener("click", function(e) {{
+                    if (ciAlvo && !pop.contains(e.target)) fecharBalaoCI();
+                }});
+            }})();
 
             function hideContextMenu() {{
                 const menu = document.getElementById("kb-ctx-menu");
@@ -502,6 +637,14 @@ def renderizar_kanban_interativo_html(tipo_acompanhamento, cards_por_mes, meses_
 
                     itemEl.addEventListener("click", function(ev) {{
                         ev.stopPropagation();
+                        if (CI_STATUS && opt.status === CI_STATUS) {{
+                            // C.I. Lançada: abre o balão para digitar o número da C.I. (o status só muda ao confirmar)
+                            const px = parseInt(menu.style.left) || 10;
+                            const py = (parseInt(menu.style.top) || 10) + 8;
+                            hideContextMenu();
+                            abrirBalaoCI(id, opt.status, px, py, cardEl ? (cardEl.getAttribute("data-ci") || "") : "");
+                            return;
+                        }}
                         hideContextMenu();
                         if (opt.status !== currentStatus) {{
                             showSavingToast();
